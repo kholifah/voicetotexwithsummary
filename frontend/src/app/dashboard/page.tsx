@@ -3,9 +3,14 @@
 import { useEffect, useState, useMemo } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import s from "@/app/styles/dashboard.module.css";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogFooter } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 import VoicePanel from "@/app/components/VoicePanel";
-import { supabaseBrowser } from "@/app/lib/supabaseClient";
+import { dataAccess, handleDataAccessError } from "@/lib/data-access"; // <-- Use this
 
 type UserMeta = {
   username?: string;
@@ -17,11 +22,10 @@ type RecentSummary = {
   id: string;
   title: string;
   description: string;
-  time: string; // human readable, e.g., "10 minutes ago"
+  time: string;
   created_at: string;
 };
 
-// Function to format time relative to now (e.g., "10 minutes ago")
 const formatRelativeTime = (dateString: string): string => {
   const date = new Date(dateString);
   const now = new Date();
@@ -34,8 +38,7 @@ const formatRelativeTime = (dateString: string): string => {
   if (hoursDiff < 24) return `${hoursDiff} jam yang lalu`;
   const daysDiff = Math.floor(hoursDiff / 24);
   if (daysDiff < 7) return `${daysDiff} hari yang lalu`;
-  
-  // Format as date: "14 Jan 2026, 14:33"
+
   return date.toLocaleDateString('id-ID', {
     day: '2-digit',
     month: 'short',
@@ -44,41 +47,47 @@ const formatRelativeTime = (dateString: string): string => {
     minute: '2-digit'
   });
 };
+
 export default function Dashboard() {
   const router = useRouter();
-  const supabase = supabaseBrowser();
 
-  // auth/session
   const [loading, setLoading] = useState(true);
   const [email, setEmail] = useState<string>("");
   const [meta, setMeta] = useState<UserMeta>({});
   const [editingName, setEditingName] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
 
-  // ui state
   const [listening, setListening] = useState(false);
   const [micSessions, setMicSessions] = useState(0);
-  const toggleListening = async () => {
-    const newListeningState = !listening;
-    setListening(newListeningState);
-    
-    // increment mic sessions when opening the panel
-    if (newListeningState) {
-      const newCount = micSessions + 1;
-      setMicSessions(newCount);
-      // persist to Supabase user metadata
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session) {
-        await supabase.auth.updateUser({
+
+  const handleStartListening = async () => {
+    setListening(true);
+    const newCount = micSessions + 1;
+    setMicSessions(newCount);
+    try {
+      const session = await dataAccess.supabase.auth.getSession();
+      if (session?.user) {
+        await dataAccess.supabase.auth.updateUser({
           data: { ...session.user.user_metadata, mic_sessions: newCount },
         });
       }
+    } catch (err) {
+      alert("Gagal update mic_sessions: " + handleDataAccessError(err));
     }
   };
+
+  const handleStopListening = () => {
+    setListening(false);
+  };
+
+  const handleSessionSaved = async () => {
+    await fetchSummariesAndStats();
+    setListening(false);
+  };
+
   const [showProfileDropdown, setShowProfileDropdown] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
 
-  // minimal stats state
   const [stats, setStats] = useState({ totalWords: 0, totalSummaries: 0 });
   const [recentSummaries, setRecentSummaries] = useState<RecentSummary[]>([]);
   const [carouselIndex, setCarouselIndex] = useState(0);
@@ -89,13 +98,10 @@ export default function Dashboard() {
     { title: "Simpan & Kelola", text: "Akses riwayat rekaman dan ringkasan Anda kapan saja.", img: "/save-slide.png" },
   ];
 
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!mounted) return;
-
-      if (!session) {
+  const fetchSummariesAndStats = async () => {
+    try {
+      const session = await dataAccess.supabase.auth.getSession();
+      if (!session?.user) {
         router.replace("/login");
         return;
       }
@@ -103,16 +109,13 @@ export default function Dashboard() {
       const userMeta = (session.user.user_metadata as UserMeta) || {};
       setMeta(userMeta);
       setEditingName(userMeta.username || "");
-      // Load mic sessions from user metadata
       setMicSessions(userMeta.mic_sessions || 0);
 
-      // fetch user histories to compute simple stats
       try {
-        const { data: histories } = await supabase
-          .from("histories")
-          .select("original_text, summary_result")
-          .eq("user_id", session.user.id);
-
+        const histories = await dataAccess.supabase.db.get("histories", {
+          select: "original_text, summary_result",
+          eq: { user_id: session.user.id },
+        });
         if (histories && Array.isArray(histories)) {
           let totalWords = 0;
           let totalSummaries = 0;
@@ -123,24 +126,56 @@ export default function Dashboard() {
           setStats({ totalWords, totalSummaries });
         }
       } catch (e) {
-        // ignore; keep zeros
-        console.warn("Could not fetch histories for stats", e);
+        console.warn("Could not fetch histories for stats", handleDataAccessError(e));
       }
 
-      // fetch recent summaries (limit to 5)
+      // try {
+      //   const histories = await dataAccess.supabase.db.get("histories", {
+      //     select: "id, original_text, summary_result, created_at",
+      //     eq: { user_id: session.user.id },
+      //     order: { created_at: "desc" },
+      //     limit: 5,
+      //   });
+      //   if (histories && Array.isArray(histories)) {
+      //     const summaries: RecentSummary[] = histories
+      //       .filter((h: any) => h.summary_result)
+      //       .map((h: any) => {
+      //         const date = new Date(h.created_at);
+      //         const formattedDate = date.toLocaleDateString('id-ID', {
+      //           day: 'numeric',
+      //           month: 'numeric',
+      //           year: 'numeric'
+      //         });
+      //         const formattedTime = date.toLocaleTimeString('id-ID', {
+      //           hour: '2-digit',
+      //           minute: '2-digit',
+      //           hour12: false
+      //         });
+      //         const sessionTitle = `Session ${formattedDate}, ${formattedTime}`;
+      //         return {
+      //           id: h.id,
+      //           title: sessionTitle,
+      //           description: h.summary_result,
+      //           time: formatRelativeTime(h.created_at),
+      //           created_at: h.created_at,
+      //         };
+      //       });
+      //     setRecentSummaries(summaries);
+      //   }
+      // } catch (e) {
+      //   console.warn("Could not fetch recent summaries", handleDataAccessError(e));
+      // }
       try {
-        const { data: histories } = await supabase
-          .from("histories")
-          .select("id, original_text, summary_result, created_at")
-          .eq("user_id", session.user.id)
-          .order("created_at", { ascending: false })
-          .limit(5);
-
+        const histories = await dataAccess.supabase.db.get("histories", {
+          select: "id, original_text, summary_result, created_at",
+          eq: { user_id: session.user.id },
+          order: { column: "created_at", ascending: false }, // <-- FIXED
+          limit: 5,
+        });
         if (histories && Array.isArray(histories)) {
           const summaries: RecentSummary[] = histories
-            .filter((h: any) => h.summary_result) // only show items with summaries
+            .filter((h: any) => h.summary_result)
             .map((h: any) => {
-              // Format date as "Session 14/1/2026, 14:33"
               const date = new Date(h.created_at);
               const formattedDate = date.toLocaleDateString('id-ID', {
                 day: 'numeric',
@@ -164,45 +199,35 @@ export default function Dashboard() {
           setRecentSummaries(summaries);
         }
       } catch (e) {
-        console.warn("Could not fetch recent summaries", e);
+        console.warn("Could not fetch recent summaries", handleDataAccessError(e));
       }
-
       setLoading(false);
-    })();
-
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, sess) => {
-      if (!sess) router.replace("/login");
-    });
-
-    // (no-op) removed legacy recentSummaries localStorage handling
-
-    return () => {
-      mounted = false;
-      sub.subscription.unsubscribe();
-    };
-  }, [router, supabase]);
-
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (showProfileDropdown) {
-        const target = event.target as Element;
-        if (!target.closest(`.${s.avatar}`)) {
-          setShowProfileDropdown(false);
-        }
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showProfileDropdown]);
-
-  const onLogout = async () => {
-    await supabase.auth.signOut();
-    router.replace("/login");
+    } catch (err) {
+      setLoading(false);
+      alert("Gagal memuat dashboard: " + handleDataAccessError(err));
+    }
   };
 
-  // Filter recent summaries based on search query
+  useEffect(() => {
+    fetchSummariesAndStats();
+    const unsub = dataAccess.supabase.auth.onAuthStateChange((_e: any, sess: any) => {
+      if (!sess) router.replace("/login");
+    });
+    return () => {
+      if (unsub?.subscription?.unsubscribe) unsub.subscription.unsubscribe();
+    };
+    // eslint-disable-next-line
+  }, [router]);
+
+  const onLogout = async () => {
+    try {
+      await dataAccess.supabase.auth.signOut();
+      router.replace("/login");
+    } catch (err) {
+      alert("Gagal logout: " + handleDataAccessError(err));
+    }
+  };
+
   const filteredSummaries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return recentSummaries;
@@ -222,38 +247,21 @@ export default function Dashboard() {
 
     setIsSaving(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session) {
-        // Update user metadata di Supabase Auth
-        const { error: authError } = await supabase.auth.updateUser({
+      const session = await dataAccess.supabase.auth.getSession();
+      if (session?.user) {
+        await dataAccess.supabase.auth.updateUser({
           data: { ...session.user.user_metadata, username: editingName.trim() },
         });
 
-        if (authError) {
-          alert("Gagal menyimpan nama: " + authError.message);
-          setIsSaving(false);
-          return;
-        }
+        await dataAccess.supabase.db.update("profiles", { full_name: editingName.trim() }, {
+          eq: { id: session.user.id }
+        });
 
-        // Update table profiles di Supabase
-        const { error: dbError } = await supabase
-          .from("profiles")
-          .update({ full_name: editingName.trim() })
-          .eq("id", session.user.id);
-
-        if (dbError) {
-          alert("Gagal update di profiles: " + dbError.message);
-          setIsSaving(false);
-          return;
-        }
-
-        // Update local state
         setMeta((prev) => ({ ...prev, username: editingName.trim() }));
         setShowProfileModal(false);
       }
     } catch (e) {
-      console.error("Error saving name:", e);
-      alert("Terjadi kesalahan saat menyimpan nama");
+      alert("Terjadi kesalahan saat menyimpan nama: " + handleDataAccessError(e));
     } finally {
       setIsSaving(false);
     }
@@ -273,280 +281,248 @@ export default function Dashboard() {
 
   if (loading) {
     return (
-      <div className={s.app}>
-        <main className={s.content}>
-          <div className={s.card}>Memuat dashboard…</div>
-        </main>
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <Card className="w-full max-w-md mx-auto">
+          <div className="py-12 text-center text-muted-foreground text-lg">Memuat dashboard…</div>
+        </Card>
       </div>
     );
   }
 
+  // ...existing JSX unchanged...
   return (
-    <div className={s.app}>
-      {/* SIDEBAR */}
-      <aside className={s.sidebar} id="sidebar">
-        {/* ... (isi sidebar Anda tetap sama, tidak perlu diubah) ... */}
-        <div className={s.sbInner}>
-          <div className={s.brand}>
-            <Image
-              src="/logo_neurabot.jpg" alt="Logo Neurabot" width={40} height={40} className={s.brandImg}
-              onError={(e) => {
-                const target = e.target as HTMLImageElement;
-                target.style.display = "none";
-                const next = target.nextElementSibling as HTMLElement | null;
-                if (next) next.style.display = "grid";
-              }}
-            />
-            <div className={s.brandLogo} style={{ display: "none" }}>
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#07131f" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2l3.5 6H8.5L12 2Z"></path><path d="M12 22l-3.5-6h7L12 22Z"></path><path d="M2 12l6-3.5v7L2 12Z"></path><path d="M22 12l-6 3.5v-7L22 12Z"></path></svg>
+    <div className="min-h-screen bg-background flex">
+      {/* SIDEBAR */}
+      <aside className="hidden md:flex flex-col w-64 bg-card border-r border-border py-6 px-4">
+        <div className="flex flex-col gap-6 h-full justify-between">
+          <div>
+            <div className="flex items-center gap-3 mb-6">
+              <Image src="/logo_neurabot.jpg" alt="Logo Neurabot" width={40} height={40} className="rounded-lg" />
+              <span className="font-bold text-lg tracking-tight">Neurabot</span>
             </div>
-            <div className={s.brandName}>Neurabot</div>
+            <nav className="flex flex-col gap-2" aria-label="Sidebar">
+              <a href="/dashboard" className={cn("flex items-center gap-2 px-3 py-2 rounded-md font-medium transition-colors", "bg-muted text-primary")}> {/* active */}
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9,22 9,12 15,12 15,22"></polyline></svg>
+                <span>Dashboard</span>
+              </a>
+              <a href="/history" className="flex items-center gap-2 px-3 py-2 rounded-md font-medium transition-colors hover:bg-muted">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12,6 12,12 16,14"></polyline></svg>
+                <span>History</span>
+              </a>
+              <a href="/settings" className="flex items-center gap-2 px-3 py-2 rounded-md font-medium transition-colors hover:bg-muted">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1 1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                <span>Settings</span>
+              </a>
+            </nav>
           </div>
-          <nav className={s.nav} aria-label="Sidebar">
-            <a className={`${s.navItem} ${s.active}`} href="/dashboard"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9,22 9,12 15,12 15,22"></polyline></svg><span>Dashboard</span></a>
-            <a className={s.navItem} href="/history"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12,6 12,12 16,14"></polyline></svg><span>History</span></a>
-            <a className={s.navItem} href="/settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1 1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg><span>Settings</span></a>
-          </nav>
-          <div className={s.sbFooter}>
-            <div style={{ opacity: 0.6 }}>© 2025 Neurabot</div>
-          </div>
+          <div className="text-xs text-muted-foreground text-center">© 2025 Neurabot</div>
         </div>
       </aside>
-
-      {/* TOPBAR */}
-      <header className={s.topbar}>
-        {/* ... (isi topbar Anda tetap sama, tidak perlu diubah) ... */}
-        <div className={s.tbWrap}>
-          <div className={s.leftGroup}>
-            <div className={s.search} role="search">
+      {/* MAIN CONTENT */}
+      <div className="flex-1 flex flex-col">
+        {/* TOPBAR */}
+        <header className="w-full border-b border-border bg-background px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <form className="flex items-center gap-2" role="search" onSubmit={e => e.preventDefault()}>
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.35-4.35"></path></svg>
-              <input
+              <Input
                 type="search"
                 placeholder="Search recent summaries..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={e => setSearchQuery(e.target.value)}
                 aria-label="Search recent summaries"
+                className="w-64"
               />
-            </div>
+            </form>
           </div>
-          <div className={s.rightGroup}>
-            <button className={s.listenBtn} aria-pressed={listening} onClick={toggleListening}>
-              <span className={s.dot} aria-hidden />
-              <span className={s.btnLabel}>{listening ? "Close Panel" : "Start Listening"}</span>
-            </button>
-            <div className={s.avatar} onClick={toggleProfileDropdown}>
-              <div className={s.avatarInitial}>{username.charAt(0).toUpperCase()}</div>
-              <div className={s.meta}>
-                <div className={s.name}>{username}</div>
-                <div className={s.role}></div>
-              </div>
-              {showProfileDropdown && (
-                <div className={s.profileDropdown}>
-                  <button className={s.dropdownItem} onClick={() => { setShowProfileModal(true); setShowProfileDropdown(false); }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg> Profile</button>
-                  <button className={s.dropdownItem} onClick={onLogout}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16,17 21,12 16,7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg> Logout</button>
+          <div className="flex items-center gap-4">
+            {!listening ? (
+              <Button variant="default" onClick={handleStartListening} className="flex items-center gap-2">
+                <span className="rounded-full w-2 h-2 bg-green-500"></span>
+                <span>Start Listening</span>
+              </Button>
+            ) : (
+              <Button variant="destructive" onClick={handleStopListening} className="flex items-center gap-2">
+                <span className="rounded-full w-2 h-2 bg-red-500"></span>
+                <span>Close Panel</span>
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button className="flex items-center gap-2 rounded-full px-2 py-1 bg-muted hover:bg-muted/80 focus:outline-none">
+                  <span className="w-8 h-8 flex items-center justify-center rounded-full bg-primary text-white font-bold text-lg">{username.charAt(0).toUpperCase()}</span>
+                  <span className="flex flex-col items-start">
+                    <span className="font-medium text-sm">{username}</span>
+                    <span className="text-xs text-muted-foreground">{role}</span>
+                  </span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setShowProfileModal(true)}>
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+                  Profile
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={onLogout}>
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16,17 21,12 16,7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+                  Logout
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </header>
+        {/* MAIN DASHBOARD */}
+        <main className="flex-1 px-4 py-6">
+          {/* Dashboard Cards */}
+          {!listening && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+              <Card>
+                <div className="flex items-center gap-2 px-4 pt-4">
+                  <span className="text-2xl">🎤</span>
+                  <span className="font-semibold">Mic Sessions</span>
                 </div>
-              )}
+                <div className="px-4 pb-4">
+                  <div className="text-3xl font-bold">{micSessions}</div>
+                  <div className="text-xs text-muted-foreground mt-2">Jumlah kali panel mikrofon dibuka</div>
+                </div>
+              </Card>
+              <Card>
+                <div className="flex items-center gap-2 px-4 pt-4">
+                  <span className="text-2xl">📝</span>
+                  <span className="font-semibold">Words Transcribed</span>
+                </div>
+                <div className="px-4 pb-4">
+                  <div className="text-3xl font-bold">{stats.totalWords.toLocaleString()}</div>
+                  <div className="text-xs text-muted-foreground mt-2">Total kata dari semua transkrip</div>
+                </div>
+              </Card>
+              <Card>
+                <div className="flex items-center gap-2 px-4 pt-4">
+                  <span className="text-2xl">✨</span>
+                  <span className="font-semibold">Summaries Created</span>
+                </div>
+                <div className="px-4 pb-4">
+                  <div className="text-3xl font-bold">{stats.totalSummaries}</div>
+                  <div className="text-xs text-muted-foreground mt-2">Jumlah ringkasan yang tersimpan</div>
+                </div>
+              </Card>
             </div>
-          </div>
-        </div>
-      </header>
-
-      {/* KONTEN UTAMA */}
-      <main className={s.content}>
-        {/* Tampilan Dashboard Utama */}
-        <div className={s.dashboardContainer} style={{ display: listening ? 'none' : 'block' }}>
-          {/* ... (seluruh isi dashboard Anda yang sebelumnya ada di dalam {!listening ? (...)}) ... */}
-          {/* Simple Stats */}
-          <div className={s.topCards}>
-            <div className={s.statsCard}>
-              <div className={s.cardIcon}>🎤</div>
-              <div className={s.cardContent}>
-                <h3>Mic Sessions</h3>
-                <div className={s.cardValue}>{micSessions}</div>
-                <div className={s.cardSubtext}>Jumlah kali panel mikrofon dibuka</div>
-              </div>
-            </div>
-            <div className={s.statsCard}>
-              <div className={s.cardIcon}>📝</div>
-              <div className={s.cardContent}>
-                <h3>Words Transcribed</h3>
-                <div className={s.cardValue}>{stats.totalWords.toLocaleString()}</div>
-                <div className={s.cardSubtext}>Total kata dari semua transkrip</div>
-              </div>
-            </div>
-            <div className={s.statsCard}>
-              <div className={s.cardIcon}>✨</div>
-              <div className={s.cardContent}>
-                <h3>Summaries Created</h3>
-                <div className={s.cardValue}>{stats.totalSummaries}</div>
-                <div className={s.cardSubtext}>Jumlah ringkasan yang tersimpan</div>
-              </div>
-            </div>
-          </div>
-
+          )}
           {/* Carousel / Promo Slides */}
-          <div className={s.carouselSection}>
-            <h2>Kenali Aplikasi</h2>
-            <div className={s.carousel}>
-              <button className={s.carouselBtn} onClick={() => setCarouselIndex((i) => (i - 1 + SLIDES.length) % SLIDES.length)} aria-label="Prev">◀</button>
-              <div className={s.carouselTrack}>
-                {SLIDES.map((slide, idx) => (
-                  <div key={idx} className={`${s.carouselSlide} ${idx === carouselIndex ? s.active : ''} ${slide.img ? s.fullImage : ''}`}>
-                    <div className={`${s.slideImage} ${slide.img ? s.fullSize : ''}`}>
-                      {slide.img ? (
-                        <Image
-                          src={slide.img}
-                          alt={slide.title}
-                          width={1000}
-                          height={380}
-                          style={{ borderRadius: '14px', objectFit: 'cover', width: '100%', height: '100%' }}
-                        />
-                      ) : (
-                        <div className={s.slideIcon}>{idx === 0 ? '🎙️' : idx === 1 ? '🧾' : '📂'}</div>
-                      )}
+          {!listening && (
+            <section className="mb-8">
+              <h2 className="text-xl font-bold mb-4">Kenali Aplikasi</h2>
+              <div className="flex items-center gap-4">
+                <Button variant="outline" className="w-10 h-10 p-0 flex items-center justify-center" onClick={() => setCarouselIndex((i) => (i - 1 + SLIDES.length) % SLIDES.length)} aria-label="Prev">
+                  ◀
+                </Button>
+                <div className="flex-1 flex justify-center">
+                  {SLIDES.map((slide, idx) => (
+                    <div key={idx} className={cn("transition-all duration-300", idx === carouselIndex ? "block" : "hidden", "w-full max-w-2xl")}> 
+                      <Card className="overflow-hidden">
+                        {slide.img ? (
+                          <Image src={slide.img} alt={slide.title} width={1000} height={380} className="w-full h-48 object-cover rounded-t-lg" />
+                        ) : (
+                          <div className="flex items-center justify-center h-48 text-5xl">{idx === 0 ? '🎙️' : idx === 1 ? '🧾' : '📂'}</div>
+                        )}
+                        <div className="py-4 px-4">
+                          <h3 className="font-semibold text-lg mb-2">{slide.title}</h3>
+                          <p className="text-muted-foreground text-sm">{slide.text}</p>
+                        </div>
+                      </Card>
                     </div>
-                    {!slide.img && (
-                      <div className={s.slideBody}>
-                        <h3>{slide.title}</h3>
-                        <p>{slide.text}</p>
-                      </div>
-                    )}
-                  </div>
+                  ))}
+                </div>
+                <Button variant="outline" className="w-10 h-10 p-0 flex items-center justify-center" onClick={() => setCarouselIndex((i) => (i + 1) % SLIDES.length)} aria-label="Next">
+                  ▶
+                </Button>
+              </div>
+              <div className="flex justify-center gap-2 mt-2">
+                {SLIDES.map((_, idx) => (
+                  <button key={idx} className={cn("w-3 h-3 rounded-full", idx === carouselIndex ? "bg-primary" : "bg-muted border border-border") } onClick={() => setCarouselIndex(idx)} aria-label={`Slide ${idx+1}`} />
                 ))}
               </div>
-              <button className={s.carouselBtn} onClick={() => setCarouselIndex((i) => (i + 1) % SLIDES.length)} aria-label="Next">▶</button>
-            </div>
-            <div className={s.carouselIndicators}>
-              {SLIDES.map((_, idx) => (
-                <button key={idx} className={`${s.indicator} ${idx === carouselIndex ? s.active : ''}`} onClick={() => setCarouselIndex(idx)} aria-label={`Slide ${idx+1}`} />
-              ))}
-            </div>
-          </div>
-
+            </section>
+          )}
           {/* Recent Summaries Section */}
-          {recentSummaries.length > 0 && (
-            <div className={s.recentSummariesSection}>
-              <div className={s.sectionHeader}>
-                <h2>
+          {!listening && recentSummaries.length > 0 && (
+            <section className="mb-8">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="flex items-center gap-2 text-xl font-bold">
                   <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <circle cx="12" cy="12" r="10"></circle>
                     <polyline points="12,6 12,12 16,14"></polyline>
                   </svg>
                   Ringkasan Terbaru
                 </h2>
-                <a href="/history" className={s.viewAllLink}>Lihat Semua →</a>
+                <a href="/history" className="text-primary text-sm font-medium hover:underline">Lihat Semua →</a>
               </div>
-              <div className={s.summariesList}>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {filteredSummaries.length === 0 ? (
-                  <div style={{ textAlign: "center", padding: "40px 20px", color: "#999" }}>
-                    {searchQuery ? "Tidak ada ringkasan yang cocok dengan pencarian." : "Belum ada ringkasan terbaru."}
-                  </div>
+                  <Card className="col-span-full text-center py-10 text-muted-foreground">{searchQuery ? "Tidak ada ringkasan yang cocok dengan pencarian." : "Belum ada ringkasan terbaru."}</Card>
                 ) : (
                   filteredSummaries.map((summary) => (
-                    <a
-                      key={summary.id}
-                      href={`/detail/${summary.id}`}
-                      className={s.summaryCard}
-                    >
-                      <div className={s.summaryIconWrapper}>
-                        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-                          <polyline points="9,22 9,12 15,12 15,22"></polyline>
-                        </svg>
-                      </div>
-                      <div className={s.summaryContent}>
-                        <h3 className={s.summaryTitle}>{summary.title}</h3>
-                        <p className={s.summaryDescription}>{summary.description}</p>
-                        <p className={s.summaryTime}>{summary.time}</p>
-                      </div>
+                    <a key={summary.id} href={`/detail/${summary.id}`} className="block">
+                      <Card className="h-full hover:shadow-lg transition-shadow">
+                        <div className="flex items-center gap-2 px-4 pt-4">
+                          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                            <polyline points="9,22 9,12 15,12 15,22"></polyline>
+                          </svg>
+                          <span className="font-semibold text-base">{summary.title}</span>
+                        </div>
+                        <div className="px-4 pb-4">
+                          <p className="mb-2 text-sm line-clamp-3">{summary.description}</p>
+                          <p className="text-xs text-muted-foreground">{summary.time}</p>
+                        </div>
+                      </Card>
                     </a>
                   ))
                 )}
               </div>
+            </section>
+          )}
+          {/* Voice Panel */}
+          {listening && (
+            <div className="flex items-center justify-center min-h-[400px]">
+              <VoicePanel onSessionSaved={handleSessionSaved} />
             </div>
           )}
-        </div>
-
-        {/* Tampilan Voice Panel */}
-        <div className={s.voiceWrap} style={{ display: listening ? 'block' : 'none' }}>
-          <div className={s.voiceFrame}>
-            <VoicePanel />
-          </div>
-        </div>
-        {/* Profile Modal */}
-        {showProfileModal && (
-          <div className={s.modalBackdrop} onClick={() => setShowProfileModal(false)}>
-            <div className={s.modalContent} onClick={(e) => e.stopPropagation()}>
-              <div className={s.modalHeader}>
-                <h2>Profile</h2>
-                <button className={s.modalClose} onClick={() => setShowProfileModal(false)}>✕</button>
-              </div>
-              <div className={s.modalBody}>
-                <div className={s.profileSection}>
-                  <div className={s.profileInitial}>{editingName.charAt(0).toUpperCase()}</div>
-                  <div className={s.profileInfo}>
-                    <div className={s.profileItem}>
-                      <label>Nama</label>
-                      <input
-                        type="text"
-                        value={editingName}
-                        onChange={(e) => setEditingName(e.target.value)}
-                        style={{
-                          width: "100%",
-                          padding: "8px 12px",
-                          border: "1px solid #ddd",
-                          borderRadius: "4px",
-                          fontSize: "14px",
-                          fontFamily: "inherit",
-                        }}
-                      />
-                    </div>
-                    <div className={s.profileItem}>
-                      <label>Email</label>
-                      <p>{email}</p>
-                    </div>
-                    <div className={s.profileItem}>
-                      <label>Role</label>
-                      <p>{role}</p>
-                    </div>
-                  </div>
+        </main>
+        {/* Profile Modal (Dialog) */}
+        <Dialog open={showProfileModal} onOpenChange={setShowProfileModal}>
+          <DialogContent className="max-w-md mx-auto">
+            <DialogHeader>
+              <h2 className="text-lg font-bold">Profile</h2>
+            </DialogHeader>
+            <div className="flex items-center gap-4 mb-4">
+              <span className="w-12 h-12 flex items-center justify-center rounded-full bg-primary text-white font-bold text-2xl">{editingName.charAt(0).toUpperCase()}</span>
+              <div className="flex-1">
+                <div className="mb-2">
+                  <label className="block text-sm font-medium mb-1">Nama</label>
+                  <Input
+                    type="text"
+                    value={editingName}
+                    onChange={e => setEditingName(e.target.value)}
+                    disabled={isSaving}
+                  />
+                </div>
+                <div className="mb-2">
+                  <label className="block text-sm font-medium mb-1">Email</label>
+                  <div className="text-sm text-muted-foreground">{email}</div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Role</label>
+                  <div className="text-sm text-muted-foreground">{role}</div>
                 </div>
               </div>
-              <div className={s.modalFooter} style={{ padding: "16px", borderTop: "1px solid #eee", display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-                <button
-                  onClick={() => setShowProfileModal(false)}
-                  style={{
-                    padding: "8px 16px",
-                    border: "1px solid #ddd",
-                    borderRadius: "4px",
-                    cursor: "pointer",
-                    backgroundColor: "#f5f5f5",
-                    fontSize: "14px",
-                  }}
-                  disabled={isSaving}
-                >
-                  Batal
-                </button>
-                <button
-                  onClick={handleSaveName}
-                  disabled={isSaving}
-                  style={{
-                    padding: "8px 16px",
-                    border: "none",
-                    borderRadius: "4px",
-                    cursor: isSaving ? "not-allowed" : "pointer",
-                    backgroundColor: isSaving ? "#ccc" : "#007bff",
-                    color: "white",
-                    fontSize: "14px",
-                    fontWeight: "bold",
-                  }}
-                >
-                  {isSaving ? "Menyimpan..." : "Simpan"}
-                </button>
-              </div>
             </div>
-          </div>
-        )}      </main>
-    </div>
-  );
+            <DialogFooter className="flex gap-2 justify-end">
+              <Button variant="outline" onClick={() => setShowProfileModal(false)} disabled={isSaving}>Batal</Button>
+              <Button onClick={handleSaveName} disabled={isSaving}>{isSaving ? "Menyimpan..." : "Simpan"}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </div>
+    </div>
+  );
 }

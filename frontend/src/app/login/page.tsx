@@ -1,7 +1,11 @@
 "use client";
+
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { supabaseBrowser } from "@/app/lib/supabaseClient";
+import { dataAccess, handleDataAccessError } from "@/lib/data-access";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 
 type RoleMeta = "dokter_patologi" | "dokter_hewan";
 function roleToMode(role?: string): "patologi" | "dokter_hewan" {
@@ -10,7 +14,6 @@ function roleToMode(role?: string): "patologi" | "dokter_hewan" {
 
 export default function LoginPage() {
   const router = useRouter();
-  const supabase = supabaseBrowser();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -29,20 +32,11 @@ export default function LoginPage() {
     setErr(null);
     setLoading(true);
 
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    setLoading(false);
+    try {
+      await dataAccess.supabase.auth.signIn(email, password);
 
-    if (error) {
-      setErr(error.message);
-      return;
-    }
-
-    // Ambil user & role setelah sign-in
-    const { data: { user }, error: userErr } = await supabase.auth.getUser();
-    if (userErr) {
-      setErr(userErr.message);
-      return;
-    }
+      // Ambil user & role setelah sign-in
+      const user = await dataAccess.supabase.auth.getUser();
 
     // Prefer summary_mode from metadata; fall back to legacy role mapping if needed.
     const summary = (user?.user_metadata as any)?.summary_mode as string | undefined;
@@ -63,20 +57,26 @@ export default function LoginPage() {
       return;
     }
 
-    // persist and continue (only summaryMode)
-    try { localStorage.setItem("summaryMode", mode); } catch {}
-    router.push("/dashboard");
+      // persist and continue (only summaryMode)
+      try { localStorage.setItem("summaryMode", mode); } catch {}
+      router.push("/dashboard");
+    } catch (error) {
+      setErr(handleDataAccessError(error));
+    } finally {
+      setLoading(false);
+    }
   };
 
   const onGoogle = async () => {
     setErr(null);
     setLoading(true);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: `${location.origin}/auth/callback` },
-    });
-    setLoading(false);
-    if (error) setErr(error.message);
+    try {
+      await dataAccess.supabase.auth.signInWithOAuth('google');
+    } catch (error) {
+      setErr(handleDataAccessError(error));
+    } finally {
+      setLoading(false);
+    }
   };
 
   const onForgot = async () => {
@@ -86,33 +86,39 @@ export default function LoginPage() {
     }
     setErr(null);
     setLoading(true);
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${location.origin}/auth/update-password`,
-    });
-    setLoading(false);
-    if (error) setErr(error.message);
-    else setResetSent(true);
+    try {
+      await dataAccess.supabase.auth.resetPassword(email);
+      setResetSent(true);
+    } catch (error) {
+      setErr(handleDataAccessError(error));
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
-    <div className="auth-container">
-      <div className="form-side">
-        <div className="form-box">
-          <h1>Welcome Back</h1>
-          <p style={{ textAlign:'center', color:'#6b7280', marginBottom:24, fontSize:14 }}>
-            Sign in to your account to continue
-          </p>
+    <div className="flex min-h-screen items-center justify-center bg-background">
+      <Card className="w-full max-w-md p-8 flex flex-col gap-6 shadow-lg">
+        <h1 className="text-2xl font-bold text-center">Welcome Back</h1>
+        <p className="text-center text-muted-foreground mb-2 text-sm">
+          Sign in to your account to continue
+        </p>
 
-          {err && <div className="alert">{err}</div>}
-          {resetSent && (
-            <div className="alert success">
-              Password reset link has been sent to your email.
-            </div>
-          )}
+        {err && (
+          <div className="bg-destructive/10 text-destructive text-sm rounded-md px-4 py-2 mb-2">
+            {err}
+          </div>
+        )}
+        {resetSent && (
+          <div className="bg-green-100 text-green-700 text-sm rounded-md px-4 py-2 mb-2">
+            Password reset link has been sent to your email.
+          </div>
+        )}
 
-          <form onSubmit={onSubmit}>
-            <label>Email</label>
-            <input
+        <form onSubmit={onSubmit} className="flex flex-col gap-4">
+          <div>
+            <label className="block text-sm font-medium mb-1">Email</label>
+            <Input
               type="email"
               placeholder="Enter your email address"
               value={email}
@@ -120,9 +126,10 @@ export default function LoginPage() {
               required
               autoComplete="email"
             />
-
-            <label>Password</label>
-            <input
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Password</label>
+            <Input
               type="password"
               placeholder="Enter your password"
               value={password}
@@ -130,48 +137,39 @@ export default function LoginPage() {
               required
               autoComplete="current-password"
             />
-
-            <div className="row between">
-              <span />
-              <button
-                type="button"
-                className="linklike"
-                onClick={onForgot}
-                disabled={loading}
-                aria-disabled={loading}
-              >
-                Forgot Password?
-              </button>
-            </div>
-
-            <button className="btn primary" type="submit" disabled={loading}>
-              {loading ? "Signing in..." : "Log In"}
-            </button>
-          </form>
-
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            margin: '24px 0',
-            color: '#9ca3af'
-          }}>
-            <div style={{ flex: 1, height: '1px', background: '#e5e7eb' }} />
-            <span style={{ padding: '0 16px', fontSize: 14 }}>or continue with</span>
-            <div style={{ flex: 1, height: '1px', background: '#e5e7eb' }} />
           </div>
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              onClick={onForgot}
+              disabled={loading}
+              className="px-0 text-sm underline text-primary bg-transparent hover:bg-transparent shadow-none border-0"
+              tabIndex={0}
+            >
+              Forgot Password?
+            </Button>
+          </div>
+          <Button type="submit" disabled={loading} className="w-full font-semibold">
+            {loading ? "Signing in..." : "Log In"}
+          </Button>
+        </form>
 
-          <button className="btn google" type="button" onClick={onGoogle} disabled={loading}>
-            <span className="g">G</span> Log in with Google
-          </button>
-
-          <p className="muted center">
-            Don't have an account? <a href="/register">Sign up now</a>
-          </p>
+        <div className="flex items-center gap-2 my-2 text-muted-foreground text-xs">
+          <div className="flex-1 h-px bg-border" />
+          <span>or continue with</span>
+          <div className="flex-1 h-px bg-border" />
         </div>
-      </div>
 
-      <div className="image-side">
-        <img src="/login.jpg" alt="Login Illustration" />
+        <Button type="button" variant="outline" onClick={onGoogle} disabled={loading} className="w-full flex items-center gap-2 font-semibold">
+          <span className="text-lg">G</span> Log in with Google
+        </Button>
+
+        <p className="text-center text-xs text-muted-foreground mt-2">
+          Don&apos;t have an account? <a href="/register" className="underline">Sign up now</a>
+        </p>
+      </Card>
+      <div className="hidden md:block ml-12">
+        <img src="/login.jpg" alt="Login Illustration" className="rounded-xl shadow-md w-80 h-auto object-cover" />
       </div>
     </div>
   );

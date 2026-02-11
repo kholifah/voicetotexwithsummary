@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import { useRouter, useParams } from "next/navigation";
-import { supabaseBrowser } from "@/app/lib/supabaseClient";
-import SharePopup from "@/app/components/SharePopup";
+import { dataAccess, handleDataAccessError } from "@/lib/data-access";
 import s from "@/app/styles/dashboard.module.css";
-import d from "@/app/styles/detail.module.css";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import SharePopup from "../../components/SharePopup";
 
 type UserMeta = {
   username?: string;
@@ -32,7 +33,7 @@ function renderSummaryHtml(src: string | undefined | null) {
 
   const raw = escapeHtml(src);
   const lines = raw.split(/\r?\n/);
-  let out: string[] = [];
+  const out: string[] = [];
   let inList = false;
 
   // Helper to close list if open
@@ -111,7 +112,6 @@ const SAMPLE_DATA: { [key: string]: HistoryItem } = {
 export default function DetailPage() {
   const router = useRouter();
   const params = useParams();
-  const supabase = supabaseBrowser();
   const id = params.id as string;
 
   // auth/session
@@ -132,7 +132,7 @@ export default function DetailPage() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
+      const session = await dataAccess.supabase.auth.getSession();
       if (!mounted) return;
 
       if (!session) {
@@ -144,15 +144,15 @@ export default function DetailPage() {
       setLoading(false);
     })();
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, sess) => {
+    const { data } = dataAccess.supabase.auth.onAuthStateChange((_e, sess) => {
       if (!sess) router.replace("/login");
     });
 
     return () => {
       mounted = false;
-      sub.subscription.unsubscribe();
+      data?.subscription?.unsubscribe();
     };
-  }, [router, supabase]);
+  }, [router]);
 
   // Load detail data
   // fetch function that can be retried
@@ -168,21 +168,16 @@ export default function DetailPage() {
     setDetailData(null);
 
     try {
-      const { data, error } = await supabase
-        .from('histories')
-        .select('id, created_at, original_text, summary_result, metadata')
-        .eq('id', id)
-        .single();
-
-      if (error) {
-        console.error('Error fetching summary:', error);
-        setErrorText(error.message || JSON.stringify(error));
-        setNotFound(true);
-        return;
-      }
+      const data = await dataAccess.supabase.db.getSingle<any>(
+        'histories',
+        {
+          select: 'id, created_at, original_text, summary_result, metadata',
+          eq: { id: id }
+        }
+      );
 
       if (!data) {
-        setErrorText('No data returned');
+        setErrorText('No data found');
         setNotFound(true);
         return;
       }
@@ -228,7 +223,7 @@ export default function DetailPage() {
   }, [showProfileDropdown]);
 
   const onLogout = async () => {
-    await supabase.auth.signOut();
+    await dataAccess.supabase.auth.signOut();
     router.replace("/login");
   };
 
@@ -250,29 +245,17 @@ export default function DetailPage() {
 
     (async () => {
       try {
-        const userRes = await supabase.auth.getUser();
-        const userId = userRes?.data?.user?.id;
+        const user = await dataAccess.supabase.auth.getUser();
+        const userId = user?.id;
         if (!userId) {
           alert('Anda belum login.');
           return;
         }
-        const { data: deleted, error } = await supabase
-          .from('histories')
-          .delete()
-          .eq('id', id)
-          .eq('user_id', userId)
-          .select('id');
 
-        if (error) {
-          alert('Gagal menghapus: ' + error.message);
-          console.error('Delete error:', error);
-          return;
-        }
-
-        if (!deleted || (Array.isArray(deleted) && deleted.length === 0)) {
-          alert('Gagal menghapus: baris tidak ditemukan atau akses ditolak (RLS).');
-          return;
-        }
+        await dataAccess.supabase.db.delete(
+          'histories',
+          { id: id, user_id: userId }
+        );
 
         // success -> navigate back to history
         router.push('/history');
@@ -305,7 +288,7 @@ export default function DetailPage() {
     return (
       <div className={s.app}>
         <main className={s.content}>
-          <div className={s.card}>Loading...</div>
+          <Card className="w-full max-w-xl mx-auto p-8 text-center">Loading...</Card>
         </main>
       </div>
     );
@@ -316,22 +299,22 @@ export default function DetailPage() {
       return (
         <div className={s.app}>
           <main className={s.content}>
-            <div className={s.card}>
-              <h3>Transcription not found</h3>
+            <Card className="w-full max-w-xl mx-auto p-8 text-center flex flex-col gap-4">
+              <h3 className="text-lg font-semibold">Transcription not found</h3>
               <p>The requested transcription could not be found. It may have been deleted or the ID is invalid.</p>
-              <p style={{ fontSize: 12, color: '#666' }}>Requested id: <strong>{id}</strong></p>
+              <p className="text-xs text-muted-foreground">Requested id: <strong>{id}</strong></p>
               {errorText && (
-                <div style={{ marginTop: 8, color: '#b00' }}>
+                <div className="mt-2 text-destructive">
                   <strong>Error:</strong> {errorText}
                 </div>
               )}
-              <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
-                <button className={d.actionButton} onClick={() => router.push('/history')}>Back to History</button>
-                <button className={d.actionButton} onClick={() => fetchDetail()} disabled={fetching}>
+              <div className="mt-3 flex gap-2 justify-center">
+                <Button variant="outline" onClick={() => router.push('/history')}>Back to History</Button>
+                <Button variant="outline" onClick={() => fetchDetail()} disabled={fetching}>
                   {fetching ? 'Retrying...' : 'Retry'}
-                </button>
+                </Button>
               </div>
-            </div>
+            </Card>
           </main>
         </div>
       );
@@ -340,7 +323,7 @@ export default function DetailPage() {
     return (
       <div className={s.app}>
         <main className={s.content}>
-          <div className={s.card}>Loading transcription...</div>
+          <Card className="w-full max-w-xl mx-auto p-8 text-center">Loading transcription...</Card>
         </main>
       </div>
     );
@@ -432,13 +415,13 @@ export default function DetailPage() {
 
       {/* CONTENT */}
       <main className={s.content}>
-        <div className={d.detailContainer}>
+        <div className="max-w-3xl mx-auto w-full">
           {/* Header */}
-          <div className={d.detailHeader}>
-            <div className={d.headerInfo}>
-              <h1 className={d.detailTitle}>Transcription Details</h1>
-              <div className={d.detailMeta}>
-                <div className={d.metaItem}>
+          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-6 border-b pb-6 mb-8">
+            <div className="flex-1">
+              <h1 className="text-2xl font-bold mb-2">Transcription Details</h1>
+              <div className="flex gap-6 text-muted-foreground text-sm">
+                <div className="flex items-center gap-2">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
                     <line x1="16" y1="2" x2="16" y2="6"></line>
@@ -447,7 +430,7 @@ export default function DetailPage() {
                   </svg>
                   {detailData.date}
                 </div>
-                <div className={d.metaItem}>
+                <div className="flex items-center gap-2">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <circle cx="12" cy="12" r="10"></circle>
                     <polyline points="12,6 12,12 16,14"></polyline>
@@ -456,17 +439,16 @@ export default function DetailPage() {
                 </div>
               </div>
             </div>
-            
-            <div className={d.headerActions}>
-              <button className={d.actionButton} onClick={handleExport}>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={handleExport} className="flex items-center gap-2">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                   <polyline points="7,10 12,15 17,10"></polyline>
                   <line x1="12" y1="15" x2="12" y2="3"></line>
                 </svg>
                 Export
-              </button>
-              <button className={d.actionButton} onClick={() => setShowSharePopup(true)}>
+              </Button>
+              <Button variant="outline" onClick={() => setShowSharePopup(true)} className="flex items-center gap-2">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="18" cy="5" r="3"></circle>
                   <circle cx="6" cy="12" r="3"></circle>
@@ -475,16 +457,16 @@ export default function DetailPage() {
                   <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
                 </svg>
                 Share
-              </button>
+              </Button>
             </div>
           </div>
 
           {/* Content */}
-          <div className={d.detailContent}>
+          <div className="flex flex-col gap-8">
             {/* Transcript Section */}
-            <section className={d.contentSection}>
-              <div className={d.sectionHeader}>
-                <h2 className={d.sectionTitle}>
+            <Card className="p-6">
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="flex items-center gap-2 text-lg font-semibold">
                   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
                     <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -493,23 +475,23 @@ export default function DetailPage() {
                   </svg>
                   Full Transcript
                 </h2>
-                <button className={d.copyButton} onClick={() => handleCopy(detailData.transcript)}>
+                <Button variant="secondary" onClick={() => handleCopy(detailData.transcript)} className="flex items-center gap-1">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
                     <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
                   </svg>
                   Copy
-                </button>
+                </Button>
               </div>
-              <div className={d.transcriptContent}>
-                <div style={{ whiteSpace: 'pre-wrap' }}>{detailData.transcript}</div>
+              <div className="bg-muted rounded px-3 py-2 text-sm whitespace-pre-wrap">
+                {detailData.transcript}
               </div>
-            </section>
+            </Card>
 
             {/* Summary Section */}
-            <section className={d.contentSection}>
-              <div className={d.sectionHeader}>
-                <h2 className={d.sectionTitle}>
+            <Card className="p-6">
+              <div className="flex items-center justify-between mb-2">
+                <h2 className="flex items-center gap-2 text-lg font-semibold">
                   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                     <polyline points="14,2 14,8 20,8"></polyline>
@@ -519,23 +501,23 @@ export default function DetailPage() {
                   </svg>
                   AI Summary
                 </h2>
-                <button className={d.copyButton} onClick={() => handleCopy(detailData.summary)}>
+                <Button variant="secondary" onClick={() => handleCopy(detailData.summary)} className="flex items-center gap-1">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
                     <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
                   </svg>
                   Copy
-                </button>
+                </Button>
               </div>
-              <div className={d.summaryContent}>
+              <div className="bg-green-50 border border-green-200 rounded px-3 py-2 text-sm">
                 <div dangerouslySetInnerHTML={{ __html: renderSummaryHtml(detailData.summary) }} />
               </div>
-            </section>
+            </Card>
           </div>
 
           {/* Footer Actions */}
-          <div className={d.footerActions}>
-            <button className={d.dangerButton} onClick={handleDelete}>
+          <div className="flex justify-end mt-6">
+            <Button variant="destructive" onClick={handleDelete} className="flex items-center gap-1">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <polyline points="3,6 5,6 21,6"></polyline>
                 <path d="M19,6v14a2,2 0 0,1 -2,2H7a2,2 0 0,1 -2,-2V6m3,0V4a2,2 0 0,1 2,-2h4a2,2 0 0,1 2,2v2"></path>
@@ -543,7 +525,7 @@ export default function DetailPage() {
                 <line x1="14" y1="11" x2="14" y2="17"></line>
               </svg>
               Delete
-            </button>
+            </Button>
           </div>
         </div>
       </main>

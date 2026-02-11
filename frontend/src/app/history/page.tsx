@@ -4,9 +4,18 @@ import { useEffect, useMemo, useState } from "react";
 import { format } from 'date-fns';
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { supabaseBrowser } from "@/app/lib/supabaseClient";
-import s from "@/app/styles/dashboard.module.css"; // reuse layout styles
-import h from "@/app/styles/history.module.css";   // styles khusus history
+import { dataAccess, handleDataAccessError } from "@/lib/data-access";
+import s from "@/app/styles/dashboard.module.css";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogClose
+} from "@/components/ui/dialog";
 
 type UserMeta = {
   username?: string;
@@ -26,7 +35,6 @@ const SAMPLE: HistoryItem[] = [];
 
 export default function HistoryPage() {
   const router = useRouter();
-  const supabase = supabaseBrowser();
 
   // auth/session
   const [loading, setLoading] = useState(true);
@@ -41,57 +49,51 @@ export default function HistoryPage() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!mounted) return;
-
-      if (!session) {
-        router.replace("/login");
-        return;
-      }
-      setEmail(session.user.email || "");
-      setMeta((session.user.user_metadata as UserMeta) || {});
-      // fetch user summaries from Supabase (only for authenticated user)
       try {
-        const userRes = await supabase.auth.getUser();
-        const userId = userRes?.data?.user?.id;
+        const session = await dataAccess.supabase.auth.getSession();
+        if (!mounted) return;
 
-        let query = supabase
-          .from('histories')
-          .select('id, created_at, original_text, summary_result, mode_used, metadata')
-          .order('created_at', { ascending: false });
-
-        if (userId) query = query.eq('user_id', userId) as any;
-
-        const { data, error } = await query;
-
-        if (error) {
-          console.error('Error fetching summaries:', error);
-        } else if (data) {
-          const mapped: HistoryItem[] = data.map((d: any) => ({
-            id: d.id,
-            date: format(new Date(d.created_at), 'dd MMM yyyy, HH:mm'),
-            duration: (d.metadata && d.metadata.duration) || '',
-            transcript: d.original_text,
-            summary: d.summary_result,
-          }));
-          setItems(mapped);
+        if (!session) {
+          router.replace("/login");
+          return;
         }
+        setEmail(session.user.email || "");
+        setMeta((session.user.user_metadata as UserMeta) || {});
+        
+        // fetch user summaries from Supabase
+        const user = await dataAccess.supabase.auth.getUser();
+        const userId = user?.id;
+
+        const data = await dataAccess.supabase.db.get('histories', {
+          select: 'id, created_at, original_text, summary_result, mode_used, metadata',
+          order: { column: 'created_at', ascending: false },
+          ...(userId && { eq: { user_id: userId } }),
+        });
+
+        const mapped: HistoryItem[] = data.map((d: any) => ({
+          id: d.id,
+          date: format(new Date(d.created_at), 'dd MMM yyyy, HH:mm'),
+          duration: (d.metadata && d.metadata.duration) || '',
+          transcript: d.original_text,
+          summary: d.summary_result,
+        }));
+        setItems(mapped);
+        setLoading(false);
       } catch (err) {
-        console.error('Unexpected error fetching summaries', err);
-      } finally {
+        console.error('Error fetching summaries:', handleDataAccessError(err));
         setLoading(false);
       }
     })();
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, sess) => {
+    const { data } = dataAccess.supabase.auth.onAuthStateChange((_e, sess) => {
       if (!sess) router.replace("/login");
     });
 
     return () => {
       mounted = false;
-      sub.subscription.unsubscribe();
+      data?.subscription?.unsubscribe();
     };
-  }, [router, supabase]);
+  }, [router]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -142,32 +144,26 @@ export default function HistoryPage() {
 
     (async () => {
       try {
-        const userRes = await supabase.auth.getUser();
-        const userId = userRes?.data?.user?.id;
+        const user = await dataAccess.supabase.auth.getUser();
+        const userId = user?.id;
         if (!userId) {
           throw new Error('User tidak terautentikasi');
         }
-        const { data: deleted, error } = await supabase
-          .from('histories')
-          .delete()
-          .eq('id', id)
-          .eq('user_id', userId)
-          .select('id');
 
-        if (error) throw error;
-        // If no rows were returned, nothing was deleted (maybe RLS or mismatch)
-        if (!deleted || (Array.isArray(deleted) && deleted.length === 0)) {
-          throw new Error('Tidak dapat menghapus baris di database (akses ditolak atau baris tidak ditemukan)');
-        }
-      } catch (err: any) {
-        alert('Gagal menghapus riwayat: ' + (err?.message || String(err)));
+        await dataAccess.supabase.db.delete(
+          'histories',
+          { id: id, user_id: userId }
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        alert('Gagal menghapus riwayat: ' + errMsg);
         setItems(prev); // rollback
       }
     })();
   };
 
   const onLogout = async () => {
-    await supabase.auth.signOut();
+    await dataAccess.supabase.auth.signOut();
     router.replace("/login");
   };
 
@@ -183,7 +179,7 @@ export default function HistoryPage() {
     return (
       <div className={s.app}>
         <main className={s.content}>
-          <div className={s.card}>Loading history...</div>
+          <Card className="w-full max-w-xl mx-auto p-8 text-center">Loading history...</Card>
         </main>
       </div>
     );
@@ -239,19 +235,20 @@ export default function HistoryPage() {
       <header className={s.topbar}>
         <div className={s.tbWrap}>
           <div className={s.leftGroup}>
-            <div className={s.search} role="search">
+            <form role="search" className="flex items-center gap-2">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="11" cy="11" r="8"></circle>
                 <path d="m21 21-4.35-4.35"></path>
               </svg>
-              <input
+              <Input
                 type="search"
                 placeholder="Search history..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 aria-label="Search history"
+                className="w-56"
               />
-            </div>
+            </form>
           </div>
 
           <div className={s.rightGroup}>
@@ -260,24 +257,23 @@ export default function HistoryPage() {
               <div className={s.meta}>
                 <div className={s.name}>{username}</div>
               </div>
-              
               {showProfileDropdown && (
                 <div className={s.profileDropdown}>
-                  <button className={s.dropdownItem} onClick={() => { setShowProfileModal(true); setShowProfileDropdown(false); }}>
+                  <Button variant="outline" className={s.dropdownItem} onClick={() => { setShowProfileModal(true); setShowProfileDropdown(false); }}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
                       <circle cx="12" cy="7" r="4"></circle>
                     </svg>
                     Profile
-                  </button>
-                  <button className={s.dropdownItem} onClick={onLogout}>
+                  </Button>
+                  <Button variant="destructive" className={s.dropdownItem} onClick={onLogout}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
                       <polyline points="16,17 21,12 16,7"></polyline>
                       <line x1="21" y1="12" x2="9" y2="12"></line>
                     </svg>
                     Logout
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -287,19 +283,19 @@ export default function HistoryPage() {
 
       {/* CONTENT */}
       <main className={s.content}>
-        <div className={h.historyContainer}>
-          <div className={h.historyHeader}>
-            <h2 className={h.title}>Transcription History</h2>
-            <div className={h.headerActions}>
-              <button className={h.actionButton} onClick={() => alert('Export functionality coming soon!')}>
+        <div className="max-w-5xl mx-auto w-full">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b pb-5 mb-8">
+            <h2 className="text-2xl font-bold text-gray-900">Transcription History</h2>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => alert('Export functionality coming soon!')} className="flex items-center gap-2">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                   <polyline points="7,10 12,15 17,10"></polyline>
                   <line x1="12" y1="15" x2="12" y2="3"></line>
                 </svg>
                 Export
-              </button>
-              <button className={h.actionButton} onClick={() => alert('Share functionality coming soon!')}>
+              </Button>
+              <Button variant="outline" onClick={() => alert('Share functionality coming soon!')} className="flex items-center gap-2">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="18" cy="5" r="3"></circle>
                   <circle cx="6" cy="12" r="3"></circle>
@@ -308,47 +304,45 @@ export default function HistoryPage() {
                   <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
                 </svg>
                 Share
-              </button>
+              </Button>
             </div>
           </div>
 
           {filtered.length === 0 ? (
-            <div className={h.emptyState}>
-              <div className={h.emptyIcon}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <div className="text-center py-20 text-muted-foreground">
+              <div className="mx-auto mb-6 flex items-center justify-center w-20 h-20 rounded-2xl bg-primary text-white">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-10 h-10">
                   <path d="M12 8v5l4 2"></path>
                   <path d="M21 12A9 9 0 1 1 3 12"></path>
                   <path d="M3 3v5h5"></path>
                 </svg>
               </div>
-              <h3>No History Yet</h3>
-              <p>Start using Voice to Text to see your transcription history and summaries here.</p>
+              <h3 className="text-xl font-semibold text-gray-800 mb-2">No History Yet</h3>
+              <p className="max-w-md mx-auto text-base">Start using Voice to Text to see your transcription history and summaries here.</p>
             </div>
           ) : (
-            <div className={h.historyGrid}>
+            <div className="flex flex-col gap-4">
               {filtered.map((it) => (
-                <article key={it.id} className={h.historyCard}>
-                  <div className={h.cardHeader}>
-                    <div className={h.cardDate}>
-                      <span className={h.dateIcon}>
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                          <line x1="16" y1="2" x2="16" y2="6"></line>
-                          <line x1="8" y1="2" x2="8" y2="6"></line>
-                          <line x1="3" y1="10" x2="21" y2="10"></line>
-                        </svg>
-                      </span>
+                <Card key={it.id} className="p-6 flex flex-col gap-4 shadow-sm">
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 border-b pb-3 mb-2">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                        <line x1="16" y1="2" x2="16" y2="6"></line>
+                        <line x1="8" y1="2" x2="8" y2="6"></line>
+                        <line x1="3" y1="10" x2="21" y2="10"></line>
+                      </svg>
                       {it.date}
                     </div>
-                    <div className={h.cardTopActions}>
-                      <button className={h.exportBtn} onClick={() => alert('Export functionality coming soon!')} title="Export">
+                    <div className="flex gap-2">
+                      <Button variant="outline" onClick={() => alert('Export functionality coming soon!')} title="Export">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                           <polyline points="7,10 12,15 17,10"></polyline>
                           <line x1="12" y1="15" x2="12" y2="3"></line>
                         </svg>
-                      </button>
-                      <button className={h.shareBtn} onClick={() => alert('Share functionality coming soon!')} title="Share">
+                      </Button>
+                      <Button variant="outline" onClick={() => alert('Share functionality coming soon!')} title="Share">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <circle cx="18" cy="5" r="3"></circle>
                           <circle cx="6" cy="12" r="3"></circle>
@@ -356,114 +350,99 @@ export default function HistoryPage() {
                           <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
                           <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
                         </svg>
-                      </button>
+                      </Button>
                     </div>
                   </div>
-
-                  <div className={h.cardContent}>
-                    <div className={h.transcriptSection}>
-                      <h4 className={h.sectionTitle}>
-                        <span className={h.sectionIcon}>
-                          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
-                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
-                            <line x1="12" y1="19" x2="12" y2="23"></line>
-                            <line x1="8" y1="23" x2="16" y2="23"></line>
-                          </svg>
-                        </span>
+                  <div className="flex flex-col gap-4">
+                    <div>
+                      <h4 className="flex items-center gap-2 text-sm font-semibold mb-1">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                          <line x1="12" y1="19" x2="12" y2="23"></line>
+                          <line x1="8" y1="23" x2="16" y2="23"></line>
+                        </svg>
                         Transcript
                       </h4>
-                      <div className={h.transcriptText}>
+                      <div className="bg-muted rounded px-3 py-2 text-sm max-h-20 overflow-y-auto">
                         {it.transcript}
                       </div>
                     </div>
-
-                    <div className={h.summarySection}>
-                      <h4 className={h.sectionTitle}>
-                        <span className={h.sectionIcon}>
-                          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                            <polyline points="14,2 14,8 20,8"></polyline>
-                            <line x1="16" y1="13" x2="8" y2="13"></line>
-                            <line x1="16" y1="17" x2="8" y2="17"></line>
-                            <polyline points="10,9 9,9 8,9"></polyline>
-                          </svg>
-                        </span>
+                    <div>
+                      <h4 className="flex items-center gap-2 text-sm font-semibold mb-1">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                          <polyline points="14,2 14,8 20,8"></polyline>
+                          <line x1="16" y1="13" x2="8" y2="13"></line>
+                          <line x1="16" y1="17" x2="8" y2="17"></line>
+                          <polyline points="10,9 9,9 8,9"></polyline>
+                        </svg>
                         Summary
                       </h4>
-                      <div className={h.summaryText}>
+                      <div className="bg-green-50 border border-green-200 rounded px-3 py-2 text-sm max-h-20 overflow-y-auto">
                         {it.summary}
                       </div>
                     </div>
                   </div>
-
-                  <div className={h.cardActions}>
-                          <button className={`${h.actionBtn} ${h.secondaryBtn}`} onClick={() => router.push(`/detail/${it.id}`)}>
-                            <span className={h.btnIcon}>
-                              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"></path>
-                                <circle cx="12" cy="12" r="3"></circle>
-                              </svg>
-                            </span>
-                            View Details
-                          </button>
-                    <button className={`${h.actionBtn} ${h.secondaryBtn}`} onClick={() => handleCopy(it.transcript)}>
-                      <span className={h.btnIcon}>
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
-                          <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
-                        </svg>
-                      </span>
+                  <div className="flex gap-2 mt-2 flex-wrap">
+                    <Button variant="secondary" onClick={() => router.push(`/detail/${it.id}`)} className="flex items-center gap-1">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"></path>
+                        <circle cx="12" cy="12" r="3"></circle>
+                      </svg>
+                      View Details
+                    </Button>
+                    <Button variant="secondary" onClick={() => handleCopy(it.transcript)} className="flex items-center gap-1">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
+                        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+                      </svg>
                       Copy
-                    </button>
-                    <button className={`${h.actionBtn} ${h.dangerBtn}`} onClick={() => handleDelete(it.id)}>
-                      <span className={h.btnIcon}>
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="3,6 5,6 21,6"></polyline>
-                          <path d="M19,6v14a2,2 0 0,1 -2,2H7a2,2 0 0,1 -2,-2V6m3,0V4a2,2 0 0,1 2,-2h4a2,2 0 0,1 2,2v2"></path>
-                          <line x1="10" y1="11" x2="10" y2="17"></line>
-                          <line x1="14" y1="11" x2="14" y2="17"></line>
-                        </svg>
-                      </span>
+                    </Button>
+                    <Button variant="destructive" onClick={() => handleDelete(it.id)} className="flex items-center gap-1">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="3,6 5,6 21,6"></polyline>
+                        <path d="M19,6v14a2,2 0 0,1 -2,2H7a2,2 0 0,1 -2,-2V6m3,0V4a2,2 0 0,1 2,-2h4a2,2 0 0,1 2,2v2"></path>
+                        <line x1="10" y1="11" x2="10" y2="17"></line>
+                        <line x1="14" y1="11" x2="14" y2="17"></line>
+                      </svg>
                       Delete
-                    </button>
+                    </Button>
                   </div>
-                </article>
+                </Card>
               ))}
             </div>
           )}
         </div>
 
         {/* Profile Modal */}
-        {showProfileModal && (
-          <div className={s.modalBackdrop} onClick={() => setShowProfileModal(false)}>
-            <div className={s.modalContent} onClick={(e) => e.stopPropagation()}>
-              <div className={s.modalHeader}>
-                <h2>Profile</h2>
-                <button className={s.modalClose} onClick={() => setShowProfileModal(false)}>✕</button>
-              </div>
-              <div className={s.modalBody}>
-                <div className={s.profileSection}>
-                  <div className={s.profileInitial}>{username.charAt(0).toUpperCase()}</div>
-                  <div className={s.profileInfo}>
-                    <div className={s.profileItem}>
-                      <label>Nama</label>
-                      <p>{username}</p>
-                    </div>
-                    <div className={s.profileItem}>
-                      <label>Email</label>
-                      <p>{email}</p>
-                    </div>
-                    <div className={s.profileItem}>
-                      <label>Role</label>
-                      <p>{role}</p>
-                    </div>
-                  </div>
+        <Dialog open={showProfileModal} onOpenChange={setShowProfileModal}>
+          <DialogContent onClick={(e) => e.stopPropagation()}>
+            <DialogHeader>
+              <DialogTitle>Profile</DialogTitle>
+            </DialogHeader>
+            <div className="flex flex-col items-center gap-4 py-4">
+              <div className="w-16 h-16 rounded-full bg-primary text-white flex items-center justify-center text-2xl font-bold">{username.charAt(0).toUpperCase()}</div>
+              <div className="w-full max-w-xs flex flex-col gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground">Nama</label>
+                  <p className="text-base font-semibold">{username}</p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground">Email</label>
+                  <p className="text-base font-semibold">{email}</p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-muted-foreground">Role</label>
+                  <p className="text-base font-semibold">{role}</p>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+            <DialogClose asChild>
+              <Button variant="outline" className="w-full mt-2">Close</Button>
+            </DialogClose>
+          </DialogContent>
+        </Dialog>
       </main>
     </div>
   );

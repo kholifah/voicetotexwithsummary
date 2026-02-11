@@ -1,3 +1,5 @@
+import eventlet
+eventlet.monkey_patch()
 # backend/api.py
 import os
 import time
@@ -28,17 +30,24 @@ def _now_iso():
 # =========================
 # Config & Init
 # =========================
-load_dotenv()
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
-SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
+# Load .env.local first, then fallback to .env
+load_dotenv('.env.local')
+load_dotenv()  # Fallback to .env if .env.local doesn't exist
 
-client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
+api_key = os.environ.get("api_key")
+MODEL = os.environ.get("MODEL", os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"))
+SUPABASE_URL = os.environ.get("SUPABASE_URL")
+SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY")
+
+print(f"[CONFIG] api_key: {'✓ Found' if api_key else '✗ Missing'}")
+print(f"[CONFIG] MODEL: {MODEL}")
+print(f"[CONFIG] SUPABASE_URL: {'✓ Found' if SUPABASE_URL else '✗ Missing'}")
+
+client = Groq(api_key=api_key) if api_key else None
 
 # Initialize Supabase client
 supabase: Client = None
-if SUPABASE_URL and SUPABASE_SERVICE_KEY and SUPABASE_SERVICE_KEY != "PASTE_YOUR_SERVICE_ROLE_KEY_HERE":
+if SUPABASE_URL and SUPABASE_SERVICE_KEY:
     try:
         supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
         print("[SUPABASE] Client initialized successfully")
@@ -50,7 +59,7 @@ else:
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 CORS(app)
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
+socketio = SocketIO(app, cors_allowed_origins="*")
 
 stop_flags = {}  # {sid: Event}
 
@@ -373,7 +382,7 @@ def summarize():
             return jsonify({"error": "Teks kosong"}), 400
 
         if not client:
-            return jsonify({"error": "groq_api_key_missing", "message": "GROQ_API_KEY not configured"}), 500
+            return jsonify({"error": "api_key_missing", "message": "api_key not configured"}), 500
 
         prompt = build_prompt(text, mode)
         print("[/summarize] text_len=", len(text), "mode=", mode)
@@ -678,7 +687,7 @@ def handle_summarize_stream(data):
         return
 
     if not client:
-        emit("summary_stream", {"error": "groq_api_key_missing"})
+        emit("summary_stream", {"error": "api_key_missing"})
         return
 
     prompt = build_prompt(text, mode)
@@ -755,5 +764,4 @@ def on_disconnect():
 # =========================
 if __name__ == "__main__":
     socketio.run(app, debug=True, use_reloader=False,
-                 host="127.0.0.1", port=int(os.environ.get("PORT", 5001)),
-                 allow_unsafe_werkzeug=True) # <-- TAMBAHKAN INI
+                 host="127.0.0.1", port=int(os.environ.get("PORT", 5001)))

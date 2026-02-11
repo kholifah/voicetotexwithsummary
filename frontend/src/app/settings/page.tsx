@@ -1,11 +1,18 @@
 "use client";
 
+
 import { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { supabaseBrowser } from "@/app/lib/supabaseClient";
-import s from "@/app/styles/dashboard.module.css"; // layout (sidebar/topbar)
-import h from "@/app/styles/settings.module.css";   // style khusus settings
+import { dataAccess, handleDataAccessError } from "@/lib/data-access";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
+import s from "@/app/styles/dashboard.module.css";
+import h from "@/app/styles/settings.module.css";
 
 type UserMeta = {
   username?: string;
@@ -51,12 +58,8 @@ const DEFAULTS: Settings = {
   groqApiKey: "",
 };
 
-// Base URL for the Flask backend API
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:5001";
-
 export default function SettingsPage() {
   const router = useRouter();
-  const supabase = supabaseBrowser();
 
   // auth/session
   const [loading, setLoading] = useState(true);
@@ -91,20 +94,15 @@ export default function SettingsPage() {
   useEffect(() => {
     const fetchMode = async () => {
       try {
-        const res = await fetch(`${API_BASE}/get_summary_mode`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.mode) {
-            setMode(data.mode);
-            setModeStatus("Mode saat ini: " + data.mode);
-          } else {
-            setModeStatus("Mode saat ini: (tidak diketahui)");
-          }
+        const data = await dataAccess.api.get<{ mode: string }>('/get_summary_mode');
+        if (data?.mode) {
+          setMode(data.mode);
+          setModeStatus("Mode saat ini: " + data.mode);
         } else {
-          setModeStatus("Gagal ambil mode dari server (HTTP " + res.status + ")");
+          setModeStatus("Mode saat ini: (tidak diketahui)");
         }
-      } catch (err: any) {
-        setModeStatus("Gagal sambung ke server: " + (err?.message || err));
+      } catch (err) {
+        setModeStatus("Gagal sambung ke server: " + handleDataAccessError(err));
       }
     };
 
@@ -173,31 +171,34 @@ export default function SettingsPage() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (!mounted) return;
+      try {
+        const session = await dataAccess.supabase.auth.getSession();
+        if (!mounted) return;
 
-      if (!session) {
+        if (!session) {
+          router.replace("/login");
+          return;
+        }
+        setEmail(session.user.email || "");
+        const userMeta = (session.user.user_metadata as UserMeta) || {};
+        setMeta(userMeta);
+        setEditingName(userMeta.username || "");
+        setLoading(false);
+      } catch (err) {
+        console.error("Auth error:", err);
         router.replace("/login");
-        return;
       }
-      setEmail(session.user.email || "");
-      const userMeta = (session.user.user_metadata as UserMeta) || {};
-      setMeta(userMeta);
-      setEditingName(userMeta.username || "");
-      setLoading(false);
     })();
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, sess) => {
+    const { data } = dataAccess.supabase.auth.onAuthStateChange((_e, sess) => {
       if (!sess) router.replace("/login");
     });
 
     return () => {
       mounted = false;
-      sub.subscription.unsubscribe();
+      data?.subscription?.unsubscribe();
     };
-  }, [router, supabase]);
+  }, [router]);
 
   // handlers
   const save = () => {
@@ -213,8 +214,13 @@ export default function SettingsPage() {
   };
 
   const onLogout = async () => {
-    await supabase.auth.signOut();
-    router.replace("/login");
+    try {
+      await dataAccess.supabase.auth.signOut();
+      router.replace("/login");
+    } catch (err) {
+      console.error("Logout error:", err);
+      router.replace("/login");
+    }
   };
 
   const handleSaveName = async () => {
@@ -225,39 +231,27 @@ export default function SettingsPage() {
 
     setIsSaving(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const session = await dataAccess.supabase.auth.getSession();
       if (session) {
         // Update user metadata di Supabase Auth
-        const { error: authError } = await supabase.auth.updateUser({
+        await dataAccess.supabase.auth.updateUser({
           data: { ...session.user.user_metadata, username: editingName.trim() },
         });
 
-        if (authError) {
-          showToast("Gagal menyimpan nama: " + authError.message, "error");
-          setIsSaving(false);
-          return;
-        }
-
         // Update table profiles di Supabase
-        const { error: dbError } = await supabase
-          .from("profiles")
-          .update({ full_name: editingName.trim() })
-          .eq("id", session.user.id);
-
-        if (dbError) {
-          showToast("Gagal update di profiles: " + dbError.message, "error");
-          setIsSaving(false);
-          return;
-        }
+        await dataAccess.supabase.db.update(
+          "profiles",
+          { full_name: editingName.trim() },
+          { id: session.user.id }
+        );
 
         // Update local state
         setMeta((prev) => ({ ...prev, username: editingName.trim() }));
         showToast("Nama berhasil diperbarui!", "success");
         setShowProfileModal(false);
       }
-    } catch (e) {
-      console.error("Error saving name:", e);
-      showToast("Terjadi kesalahan saat menyimpan nama", "error");
+    } catch (err) {
+      showToast("Gagal menyimpan nama: " + handleDataAccessError(err), "error");
     } finally {
       setIsSaving(false);
     }
@@ -269,18 +263,13 @@ export default function SettingsPage() {
 
     try {
       // Get current user
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = await dataAccess.supabase.auth.getUser();
       if (!user) throw new Error("User tidak ditemukan");
 
-      // Delete user account
-      const { error } = await supabase.auth.admin.deleteUser(user.id);
-      
-      if (error) throw error;
-
-      showToast("Akun berhasil dihapus", "success");
-      router.replace("/login");
-    } catch (err: any) {
-      showToast("Gagal menghapus akun: " + (err?.message || err), "error");
+      // Admin delete requires server action, skip client-side delete
+      showToast("Silakan hubungi admin untuk menghapus akun", "error");
+    } catch (err) {
+      showToast("Gagal menghapus akun: " + handleDataAccessError(err), "error");
     }
   };
 
@@ -313,31 +302,18 @@ export default function SettingsPage() {
     setModeStatus("Menyimpan...");
 
     try {
-      const res = await fetch(`${API_BASE}/set_summary_mode`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode }),
-      });
-
-      const data = await res.json().catch(() => ({ error: "invalid_response" }));
-
-      if (!res.ok) {
-        setModeStatus("Error: " + (data?.error || "HTTP " + res.status));
-        return;
-      }
+      const data = await dataAccess.api.post<{ mode: string }>('/set_summary_mode', { mode });
 
       if (data?.mode) {
         setModeStatus("Mode tersimpan: " + data.mode);
         showToast("Mode ringkasan berhasil disimpan!", "success");
-      } else if (data?.error) {
-        setModeStatus("Error: " + data.error);
-        showToast("Gagal menyimpan mode: " + data.error, "error");
       } else {
         setModeStatus("Tersimpan (respons server tidak terduga)");
       }
-    } catch (err: any) {
-      setModeStatus("Gagal menyimpan: " + (err?.message || err));
-      showToast("Gagal menyimpan mode: " + (err?.message || err), "error");
+    } catch (err) {
+      const errMsg = handleDataAccessError(err);
+      setModeStatus("Gagal menyimpan: " + errMsg);
+      showToast("Gagal menyimpan mode: " + errMsg, "error");
     }
   };
 
@@ -470,145 +446,105 @@ export default function SettingsPage() {
 
       {/* CONTENT */}
       <main className={s.content}>
-        <div className={h.settingsContainer}>
-          <div className={h.settingsHeader}>
-            <h2 className={h.pageTitle}>Settings</h2>
-          </div>
-
-          {/* System Status */}
-          {shouldShowSystemStatus && (
-            <section className={h.section}>
-              <h3>System Status</h3>
-
-              <div className={h.item}>
-                <div className={h.info}>
-                  <div className={h.label}>Koneksi AI</div>
-                  <div className={h.desc}>Status koneksi ke layanan AI</div>
+        <div className="max-w-2xl mx-auto py-8">
+          <Card className="p-6 mb-8">
+            <h2 className="text-xl font-bold mb-4">Settings</h2>
+            {/* System Status */}
+            {shouldShowSystemStatus && (
+              <section className="mb-6">
+                <h3 className="font-semibold mb-2">System Status</h3>
+                <div className="flex flex-col gap-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-medium">Koneksi AI</div>
+                      <div className="text-xs text-muted-foreground">Status koneksi ke layanan AI</div>
+                    </div>
+                    <span className={cn("flex items-center gap-2 px-3 py-1 rounded text-xs font-medium", aiStatus === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700") }>
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><circle cx="12" cy="12" r="10" /></svg>
+                      {aiStatus === "active" ? "Terhubung" : "Terputus"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-medium">Mikrofon</div>
+                      <div className="text-xs text-muted-foreground">Status akses mikrofon</div>
+                    </div>
+                    <span className={cn("flex items-center gap-2 px-3 py-1 rounded text-xs font-medium", micStatus === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700") }>
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><circle cx="12" cy="12" r="10" /></svg>
+                      {micStatus === "active" ? "Tersedia" : "Tidak Tersedia"}
+                    </span>
+                  </div>
                 </div>
-                <div className={h.control}>
-                  <span className={`${h.status} ${aiStatus === "active" ? h.statusActive : h.statusInactive}`}>
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><circle cx="12" cy="12" r="10" /></svg>
-                    {aiStatus === "active" ? "Terhubung" : "Terputus"}
-                  </span>
+              </section>
+            )}
+            {/* Account Settings */}
+            {shouldShowAccount && (
+              <section className="mb-6">
+                <h3 className="font-semibold mb-2">Akun</h3>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-medium">Hapus Akun</div>
+                    <div className="text-xs text-muted-foreground">Hapus akun Anda secara permanen. Tindakan ini tidak dapat dibatalkan.</div>
+                  </div>
+                  <Button variant="destructive" onClick={handleDeleteAccount}>Hapus Akun</Button>
                 </div>
-              </div>
-
-              <div className={h.item}>
-                <div className={h.info}>
-                  <div className={h.label}>Mikrofon</div>
-                  <div className={h.desc}>Status akses mikrofon</div>
-                </div>
-                <div className={h.control}>
-                  <span className={`${h.status} ${micStatus === "active" ? h.statusActive : h.statusInactive}`}>
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><circle cx="12" cy="12" r="10" /></svg>
-                    {micStatus === "active" ? "Tersedia" : "Tidak Tersedia"}
-                  </span>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Account Settings */}
-          {shouldShowAccount && (
-            <section className={h.section}>
-              <h3>Akun</h3>
-
-              <div className={h.item}>
-                <div className={h.info}>
-                  <div className={h.label}>Hapus Akun</div>
-                  <div className={h.desc}>Hapus akun Anda secara permanen. Tindakan ini tidak dapat dibatalkan.</div>
-                </div>
-                <div className={h.control}>
-                  <button className={h.btnDelete} onClick={handleDeleteAccount}>Hapus Akun</button>
-                </div>
-              </div>
-            </section>
-          )}
-
+              </section>
+            )}
+          </Card>
         </div>
       </main>
 
       {/* Toast */}
       {toast && (
-        <div className={`${h.toast} ${toast.type === "success" ? h.success : h.error}`}>
+        <div className={cn(
+          "fixed top-6 left-1/2 z-50 px-6 py-3 rounded-md shadow-lg text-sm font-medium",
+          toast.type === "success" ? "bg-green-600 text-white" : "bg-destructive text-white"
+        )}>
           {toast.msg}
         </div>
       )}
 
       {/* Profile Modal */}
-      {showProfileModal && (
-        <div className={s.modalBackdrop} onClick={() => setShowProfileModal(false)}>
-          <div className={s.modalContent} onClick={(e) => e.stopPropagation()}>
-            <div className={s.modalHeader}>
-              <h2>Profile</h2>
-              <button className={s.modalClose} onClick={() => setShowProfileModal(false)}>✕</button>
-            </div>
-            <div className={s.modalBody}>
-              <div className={s.profileSection}>
-                <div className={s.profileInitial}>{editingName.charAt(0).toUpperCase()}</div>
-                <div className={s.profileInfo}>
-                  <div className={s.profileItem}>
-                    <label>Nama</label>
-                    <input
-                      type="text"
-                      value={editingName}
-                      onChange={(e) => setEditingName(e.target.value)}
-                      style={{
-                        width: "100%",
-                        padding: "8px 12px",
-                        border: "1px solid #ddd",
-                        borderRadius: "4px",
-                        fontSize: "14px",
-                        fontFamily: "inherit",
-                      }}
-                    />
-                  </div>
-                  <div className={s.profileItem}>
-                    <label>Email</label>
-                    <p>{email}</p>
-                  </div>
-                  <div className={s.profileItem}>
-                    <label>Role</label>
-                    <p>{role}</p>
-                  </div>
-                </div>
+      <Dialog open={showProfileModal} onOpenChange={setShowProfileModal}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-bold">Profile</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col items-center gap-5 py-4">
+            <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center text-2xl font-bold mb-2">{editingName.charAt(0).toUpperCase()}</div>
+            <div className="w-full space-y-5">
+              <div>
+                <label className="block text-sm font-semibold mb-1">Nama</label>
+                <Input
+                  type="text"
+                  value={editingName}
+                  onChange={(e) => setEditingName(e.target.value)}
+                  disabled={isSaving}
+                  className="text-base"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-semibold mb-1">Email</label>
+                <div className="text-base text-muted-foreground">{email}</div>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold mb-1">Role</label>
+                <div className="text-base text-muted-foreground">{role}</div>
               </div>
             </div>
-            <div className={s.modalFooter} style={{ padding: "16px", borderTop: "1px solid #eee", display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-              <button
-                onClick={() => setShowProfileModal(false)}
-                style={{
-                  padding: "8px 16px",
-                  border: "1px solid #ddd",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                  backgroundColor: "#f5f5f5",
-                  fontSize: "14px",
-                }}
-                disabled={isSaving}
-              >
-                Batal
-              </button>
-              <button
-                onClick={handleSaveName}
-                disabled={isSaving}
-                style={{
-                  padding: "8px 16px",
-                  border: "none",
-                  borderRadius: "4px",
-                  cursor: isSaving ? "not-allowed" : "pointer",
-                  backgroundColor: isSaving ? "#ccc" : "#007bff",
-                  color: "white",
-                  fontSize: "14px",
-                  fontWeight: "bold",
-                }}
-              >
-                {isSaving ? "Menyimpan..." : "Simpan"}
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+          <DialogFooter className="flex gap-3 justify-end mt-2">
+            <DialogClose asChild>
+              <Button variant="outline" type="button" disabled={isSaving} onClick={() => setShowProfileModal(false)}>
+                Batal
+              </Button>
+            </DialogClose>
+            <Button onClick={handleSaveName} disabled={isSaving} type="button" className="font-semibold">
+              {isSaving ? "Menyimpan..." : "Simpan"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

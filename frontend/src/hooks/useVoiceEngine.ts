@@ -1,15 +1,13 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { supabase } from "../app/lib/supabaseClient";
+import { dataAccess, handleDataAccessError } from "@/lib/data-access";
 import { io, Socket } from "socket.io-client";
 
 type ToastType = "success" | "error" | "info";
 type Maybe<T> = T | null;
 
-const BACKEND_ORIGIN =
-  process.env.NEXT_PUBLIC_BACKEND_ORIGIN || "http://127.0.0.1:5001";
 const SOCKET_URL =
-  process.env.NEXT_PUBLIC_SOCKET_URL || BACKEND_ORIGIN;
+  process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_BACKEND_ORIGIN || "http://127.0.0.1:5001";
 
 const LS_TRANSCRIPT_KEY = "vt2_transcript";
 const LS_LAST_SUMMARY_KEY = "vt2_last_summary";
@@ -88,7 +86,8 @@ export function useVoiceEngine() {
   const manualStopRef = useRef<boolean>(false);
   const fullTranscriptRef = useRef<string>("");
 
-  const autoSummarizeEnabledRef = useRef<boolean>(true);
+  // Auto-summarize is disabled - only manual summarization via button
+  const autoSummarizeEnabledRef = useRef<boolean>(false);
   const autoSummarizeTimerRef = useRef<any>(null);
 
   const firstTokenTimerRef = useRef<any>(null);
@@ -303,9 +302,12 @@ export function useVoiceEngine() {
         })();
         if (hasLocal) return;
 
-        const r = await fetch(`${BACKEND_ORIGIN}/get_summary_mode`);
-        const j = await r.json();
-        if (j && j.mode) currentModeRef.current = j.mode;
+        try {
+          const j = await dataAccess.api.get<{ mode: string }>('/get_summary_mode');
+          if (j && j.mode) currentModeRef.current = j.mode;
+        } catch (e) {
+          // ignore
+        }
       } catch (e) {
         // ignore
       }
@@ -344,7 +346,6 @@ export function useVoiceEngine() {
       try {
         localStorage.setItem(LS_TRANSCRIPT_KEY, merged);
       } catch {}
-      scheduleAutoSummarize(merged);
     };
 
     recognition.onstart = () => {
@@ -405,8 +406,7 @@ export function useVoiceEngine() {
 
   // ====== Backend health (opsional) ======
   useEffect(() => {
-    fetch(`${BACKEND_ORIGIN}/test`)
-      .then((r) => r.json())
+    dataAccess.api.get('/test')
       .then(() => {
         setConnLabel("🟢 Terhubung");
         setConnColor("#28a745");
@@ -420,15 +420,24 @@ export function useVoiceEngine() {
   // ====== Summarize request & scheduling ======
   function requestSummarize(text: string, opts: { showUI?: boolean } = {}) {
     const { showUI = true } = opts;
-    if (!text || text.trim() === "") return;
+    console.log("[requestSummarize] Called with:", { textLength: text?.length, showUI });
+
+    if (!text || text.trim() === "") {
+      console.warn("[requestSummarize] No text provided, skipping");
+      return;
+    }
 
     // Throttle rapid requests
     const now = Date.now();
-    if (now - (lastEmitRef.current || 0) < MIN_SUMMARY_INTERVAL) return;
+    if (now - (lastEmitRef.current || 0) < MIN_SUMMARY_INTERVAL) {
+      console.warn("[requestSummarize] Throttled, too soon since last request");
+      return;
+    }
     lastEmitRef.current = now;
 
     // If a previous stream is running, stop it before starting a new one
     if (summarizeInFlightRef.current) {
+      console.log("[requestSummarize] Stopping previous stream");
       try {
         socketRef.current?.emit("stop_stream");
       } catch {}
@@ -451,6 +460,7 @@ export function useVoiceEngine() {
       firstTokenTimerRef.current = null;
     }
 
+    console.log("[requestSummarize] Emitting summarize_stream via socket");
     try {
       socketRef.current?.emit("summarize_stream", {
         text,
@@ -468,25 +478,11 @@ export function useVoiceEngine() {
         } catch {}
         summarizeInFlightRef.current = false;
 
-        fetch(`${BACKEND_ORIGIN}/summarize`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, mode: currentModeRef.current }),
+        dataAccess.api.post('/summarize', { 
+          text, 
+          mode: currentModeRef.current 
         })
-          .then(async (response) => {
-            const raw = await response.text();
-            let data: any = {};
-            try {
-              data = raw ? JSON.parse(raw) : {};
-            } catch (e) {
-              throw new Error(`Non-JSON ${response.status}: ${raw.slice(0, 200)}`);
-            }
-            if (!response.ok) {
-              throw new Error(data.error || `HTTP ${response.status}`);
-            }
-            return data;
-          })
-          .then((data) => {
+          .then(async (data: any) => {
             const prev = lastFinalSummaryRef.current || "";
             const next = (data.summary || "").trim();
             const el = summaryEditorRef.current!;
@@ -515,19 +511,6 @@ export function useVoiceEngine() {
     }, 3000);
   }
 
-  function scheduleAutoSummarize(latestText?: string) {
-    if (!autoSummarizeEnabledRef.current) return;
-    if (autoSummarizeTimerRef.current) {
-      clearTimeout(autoSummarizeTimerRef.current);
-      autoSummarizeTimerRef.current = null;
-    }
-    const textNow = (latestText ?? fullTranscriptRef.current ?? transcript ?? "").trim();
-    autoSummarizeTimerRef.current = setTimeout(() => {
-      const t = (latestText ?? fullTranscriptRef.current ?? transcript ?? "").trim();
-      if (t.length > 10) requestSummarize(t, { showUI: false });
-    }, 1200);
-  }
-
   // ====== Public handlers untuk UI ======
   function startListening() {
     // Reset transcript & cache hanya saat user klik Mulai
@@ -543,7 +526,13 @@ export function useVoiceEngine() {
     setCharCount("");
 
     try {
+      // Start speech recognition
       recognitionRef.current?.start();
+      // If summaryEditorRef.current exists, clear its content
+      const el = summaryEditorRef.current;
+      if (el) {
+        el.innerHTML = "";
+      }
     } catch (err: any) {
       console.error("Failed to start recognition:", err);
       showToast("Tidak bisa mulai: izin mikrofon diblokir atau sudah berjalan.", "error");
@@ -575,21 +564,36 @@ export function useVoiceEngine() {
       localStorage.setItem(LS_TRANSCRIPT_KEY, merged);
     } catch {}
     el.value = "";
-    scheduleAutoSummarize();
   }
 
   async function saveSummary() {
-    const el = summaryEditorRef.current;
-    const text = (el?.textContent || "").trim();
+    // Priority 1: Use lastFinalSummaryRef (source of truth)
+    let text = (lastFinalSummaryRef.current || "").trim();
+
+    // Priority 2: Try to get from editor element if ref is empty
+    if (!text) {
+      const el = summaryEditorRef.current;
+      text = (el?.textContent || el?.innerText || "").trim();
+    }
+
+    console.log("[saveSummary] Debug:", {
+      fromRef: lastFinalSummaryRef.current,
+      fromElement: summaryEditorRef.current?.textContent,
+      finalText: text,
+      textLength: text.length
+    });
+
     if (!text) {
       showToast("Ringkasan kosong — tidak ada yang disimpan.", "error");
       return;
     }
+
     setSaving(true);
     try {
-      const { data } = await supabase.auth.getUser();
-      const user = data?.user;
-      if (!user) {
+      const user = await dataAccess.supabase.auth.getUser();
+      console.log("[saveSummary] User check:", { user, hasId: !!user?.id });
+
+      if (!user?.id) {
         showToast("Harap login untuk menyimpan ringkasan.", "error");
         setSaving(false);
         return;
@@ -607,17 +611,14 @@ export function useVoiceEngine() {
         },
       } as any;
 
-      const { error } = await supabase.from("histories").insert([payload]);
-      if (error) {
-        console.warn("Supabase insert error:", error);
-        showToast("Gagal menyimpan ringkasan ke database.", "error");
-        setSaving(false);
-        return;
-      }
+      console.log("[saveSummary] Saving payload:", payload);
+      await dataAccess.supabase.db.insert('histories', payload);
 
       try { localStorage.setItem(LS_LAST_SUMMARY_KEY, text); } catch {}
       showToast("Ringkasan tersimpan ke History", "success");
-      setTimeout(() => { window.location.href = "/history"; }, 300);
+      setSaving(false);
+      // setTimeout(() => { window.location.href = "/history"; }, 300);
+      // Instead, call callback to refresh dashboard (handled in VoicePanel)
     } catch (err) {
       console.error("Save request error:", err);
       showToast("Gagal koneksi ke server — coba lagi.", "error");
@@ -631,30 +632,27 @@ export function useVoiceEngine() {
     updateCountDisplay(txt);
   }
 
+  // Defensive: always return object shape
   return {
-    // refs yang perlu dipasang ke DOM VoicePanel
-    summaryEditorRef,
-    manualInputRef,
-
-    // state untuk di-render UI
-    transcript,
-    isListening,
-    timestamp,
-    charCount,
-    connLabel,
-    connColor,
-    toastMessage,
-    toastType,
-    toastVisible,
-    progressVisible,
-    progress,
-    saving,
-
-    // handlers untuk tombol/inputs
-    startListening,
-    stopListening,
-    addManualTranscript,
-    saveSummary,
-    onSummaryInput,
+    summaryEditorRef: summaryEditorRef || { current: null },
+    manualInputRef: manualInputRef || { current: null },
+    transcript: transcript || "",
+    isListening: isListening || false,
+    timestamp: timestamp || "",
+    charCount: charCount || "",
+    connLabel: connLabel || "",
+    connColor: connColor || "",
+    toastMessage: toastMessage || "",
+    toastType: toastType || "info",
+    toastVisible: toastVisible || false,
+    progressVisible: progressVisible || false,
+    progress: progress || 0,
+    saving: saving || false,
+    startListening: startListening || (() => {}),
+    stopListening: stopListening || (() => {}),
+    addManualTranscript: addManualTranscript || (() => {}),
+    saveSummary: saveSummary || (() => {}),
+    onSummaryInput: onSummaryInput || (() => {}),
+    requestSummarize: requestSummarize || (() => {}),
   };
 }

@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import Image from "next/image";
 import s from "@/app/styles/dashboard.module.css";
 import d from "@/app/styles/detail.module.css";
+import { dataAccess, handleDataAccessError } from "@/lib/data-access";
 
 type SharedContent = {
   id: string;
@@ -26,7 +27,7 @@ function renderSummaryHtml(src: string | undefined | null) {
 
   const raw = escapeHtml(src);
   const lines = raw.split(/\r?\n/);
-  let out: string[] = [];
+  const out: string[] = [];
   let inList = false;
 
   // Helper to close list if open
@@ -101,18 +102,12 @@ export default function SharedContentPage() {
 
     const fetchSharedContent = async () => {
       try {
-        const response = await fetch(`http://localhost:5001/api/share/${token}`);
-        
-        if (!response.ok) {
-          const errorData = await response.json();
-          throw new Error(errorData.error || 'Failed to load shared content');
-        }
-
-        const data = await response.json();
+        const data = await dataAccess.api.get<SharedContent>(`/api/share/${token}`);
         setContent(data);
-      } catch (err: any) {
+      } catch (err) {
+        const errorMsg = handleDataAccessError(err);
         console.error('Error fetching shared content:', err);
-        setError(err.message || 'Failed to load shared content');
+        setError(errorMsg);
       } finally {
         setLoading(false);
       }

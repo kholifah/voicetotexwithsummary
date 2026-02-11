@@ -1,13 +1,14 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { supabaseBrowser } from "@/app/lib/supabaseClient";
+import { dataAccess, handleDataAccessError } from "@/lib/data-access";
 
-export default function UpdatePasswordPage() {
+export const dynamic = 'force-dynamic';
+
+function UpdatePasswordPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const supabase = supabaseBrowser();
 
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -52,25 +53,20 @@ export default function UpdatePasswordPage() {
     setLoading(true);
 
     try {
-      // Update password menggunakan Supabase
-      const { error } = await supabase.auth.updateUser({
+      // Update password using Supabase
+      await dataAccess.supabase.auth.updateUser({
         password: password,
       });
 
-      if (error) {
-        setError(error.message);
-        setLoading(false);
-        return;
-      }
-
       setSuccess(true);
       
-      // Redirect ke login setelah 2 detik
+      // Redirect to login after 2 seconds
       setTimeout(() => {
         router.push("/login");
       }, 2000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred");
+      const errorMsg = handleDataAccessError(err);
+      setError(errorMsg);
       setLoading(false);
     }
   };
@@ -160,5 +156,13 @@ export default function UpdatePasswordPage() {
         <img src="/login.jpg" alt="Reset Password Illustration" />
       </div>
     </div>
+  );
+}
+
+export default function UpdatePasswordPage() {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <UpdatePasswordPageContent />
+    </Suspense>
   );
 }
