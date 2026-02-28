@@ -5,8 +5,10 @@ python-dotenv
 groq
 pyjwt
 requests
-eventlet==0.35.2
+eventlet>=0.40.3
 greenlet>=3.0
 supabase
 requests
 
+
+gunicorn

@@ -80,10 +80,7 @@ export default function Dashboard() {
     setListening(false);
   };
 
-  const handleSessionSaved = async () => {
-    await fetchSummariesAndStats();
-    setListening(false);
-  };
+  // Session save handler removed - auto-save enabled
 
   const [showProfileDropdown, setShowProfileDropdown] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -484,7 +481,7 @@ export default function Dashboard() {
           {/* Voice Panel */}
           {listening && (
             <div className="flex items-center justify-center min-h-[400px]">
-              <VoicePanel onSessionSaved={handleSessionSaved} />
+              <VoicePanel />
             </div>
           )}
         </main>

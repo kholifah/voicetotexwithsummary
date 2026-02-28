@@ -201,6 +201,7 @@ export function useVoiceEngine() {
     socketRef.current = socket;
 
     socket.on("connect", () => {
+      console.log("[Socket] ✅ Connected - ID:", socket.id);
       setConnLabel("🟢 Terhubung");
       setConnColor("#28a745");
       summarizeInFlightRef.current = false;
@@ -218,6 +219,15 @@ export function useVoiceEngine() {
     });
 
     socket.on("summary_stream", (data: any) => {
+      console.log("[Socket] 📨 summary_stream received:", {
+        hasToken: !!data?.token,
+        hasFinal: !!data?.final,
+        hasEnd: !!data?.end,
+        hasError: !!data?.error,
+        tokenLength: data?.token?.length,
+        finalLength: data?.final?.length
+      });
+      
       if (data && data.error) {
         summarizeInFlightRef.current = false;
         showToast(data.message || data.error, "error");
@@ -461,13 +471,25 @@ export function useVoiceEngine() {
     }
 
     console.log("[requestSummarize] Emitting summarize_stream via socket");
+    console.log("[requestSummarize] Socket status:", {
+      connected: socketRef.current?.connected,
+      id: socketRef.current?.id,
+      textLength: text?.length,
+      mode: currentModeRef.current
+    });
+    
     try {
-      socketRef.current?.emit("summarize_stream", {
-        text,
-        mode: currentModeRef.current,
-      });
+      if (socketRef.current?.connected) {
+        socketRef.current.emit("summarize_stream", {
+          text,
+          mode: currentModeRef.current,
+        });
+        console.log("[requestSummarize] ✅ summarize_stream emitted successfully");
+      } else {
+        console.warn("[requestSummarize] ❌ Socket not connected, skipping emit");
+      }
     } catch (e) {
-      console.error("socket emit error:", e);
+      console.error("[requestSummarize] ❌ Socket emit error:", e);
     }
 
     // watchdog: 3 detik tanpa token → fallback HTTP
@@ -654,5 +676,6 @@ export function useVoiceEngine() {
     saveSummary: saveSummary || (() => {}),
     onSummaryInput: onSummaryInput || (() => {}),
     requestSummarize: requestSummarize || (() => {}),
+    rawSummary: lastFinalSummaryRef.current || "",
   };
 }

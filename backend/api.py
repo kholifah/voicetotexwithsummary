@@ -34,7 +34,7 @@ def _now_iso():
 load_dotenv('.env.local')
 load_dotenv()  # Fallback to .env if .env.local doesn't exist
 
-api_key = os.environ.get("api_key")
+api_key = os.environ.get("GROQ_API_KEY")
 MODEL = os.environ.get("MODEL", os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"))
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
 SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY")
@@ -72,84 +72,37 @@ def strip_think(text: str) -> str:
     return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
 
 def build_prompt(text: str, mode: str = "patologi") -> str:
-    mode = (mode or "patologi").lower()
-    if mode == "dokter_hewan":
-        return f"""
-Anda adalah seorang dokter hewan berpengalaman.
-Langsung berikan ringkasan final saja, tanpa proses berpikir.
-Ikuti format:
+    # Unified prompt for meeting summarization, ignoring specific role mode for content generation
+    # as per requirement to standardize summarization logic.
+    return f"""
+Anda adalah asisten AI yang ahli dalam membuat ringkasan rapat yang akurat, padat, dan terstruktur.
+Tugas Anda adalah memproses transkrip rapat berikut dan menyusun ringkasan yang informatif.
 
-**Ringkasan Klinis Hewan**
+Instruksi:
+1. Identifikasi topik utama yang dibahas dalam rapat.
+2. Catat poin-poin penting, argumen utama, dan keputusan yang diambil.
+3. Daftar item tindakan (action items), penanggung jawab (jika ada), dan tenggat waktu.
+4. Gunakan bahasa yang profesional, objektif, dan mudah dipahami.
+5. Jangan menambahkan informasi atau opini yang tidak ada dalam transkrip asli.
+6. Abaikan kata-kata pengisi (filler words) atau gangguan suara yang tidak relevan.
 
-**Identitas Hewan:**
-- ...
+Format Output yang Diharapkan:
 
-**Alasan Kunjungan:**
-- ...
+**Ringkasan Rapat**
 
-**Riwayat Medis:**
-- ...
+**Topik Utama:**
+- [Daftar topik utama]
 
-**Pemeriksaan Fisik:**
-- ...
+**Poin Diskusi Penting:**
+- [Detail diskusi penting]
 
-**Pemeriksaan Penunjang:**
-- ...
+**Keputusan yang Diambil:**
+- [Daftar keputusan]
 
-**Diagnosis / Implikasi:**
-- ...
+**Rencana Tindak Lanjut (Action Items):**
+- [Daftar tindakan yang perlu dilakukan]
 
-**Rencana Penanganan:**
-- ...
-
-**Prognosis:**
-- ...
-
-**Rekomendasi / Tindak Lanjut:**
-- ...
-
-Aturan ketat:
-- Hanya ekstrak fakta yang ada pada teks sumber.
-- Pertahankan angka/satuan persis seperti tertulis.
-- Jangan menambah atau mengubah fakta yang tidak ada di teks.
-
-Teks sumber:
-{text}
-
-Ringkasan:
-"""
-    else:
-        return f"""
-Anda adalah seorang dokter patologi berpengalaman.
-Langsung berikan ringkasan final saja, tanpa proses berpikir.
-Ikuti format:
-
-**Ringkasan Patologi**
-
-**Jenis Pemeriksaan:**
-- ...
-
-**Jenis Spesimen:**
-- ...
-
-**Hasil Pemeriksaan Makroskopik:**
-- ...
-
-**Hasil Pemeriksaan Mikroskopik:**
-- ...
-
-**Diagnosis:**
-- ...
-
-**Rekomendasi / Tindak Lanjut:**
-- ...
-
-Aturan ketat:
-- Hanya ekstrak fakta yang ada pada teks sumber.
-- Pertahankan angka/satuan persis seperti tertulis.
-- Jangan menambah atau mengubah fakta yang tidak ada di teks.
-
-Teks sumber:
+Teks Transkrip Rapat:
 {text}
 
 Ringkasan:
@@ -377,15 +330,18 @@ def summarize():
     try:
         data = request.get_json(force=True, silent=True) or {}
         text = (data.get("text") or "").strip()
+        # Mode is kept for compatibility/logging but prompt is unified
         mode = (data.get("mode") or current_summary_mode).strip().lower()
+        
         if not text:
             return jsonify({"error": "Teks kosong"}), 400
 
         if not client:
             return jsonify({"error": "api_key_missing", "message": "api_key not configured"}), 500
 
+        # Build unified meeting summary prompt
         prompt = build_prompt(text, mode)
-        print("[/summarize] text_len=", len(text), "mode=", mode)
+        print(f"[/summarize] Batch processing meeting summary. text_len={len(text)}, original_mode={mode}")
 
         max_retries = 3
         base_sleep = 3.0

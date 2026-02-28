@@ -73,12 +73,70 @@ function replaceSpokenPunctuation(text: string) {
     .replace(/\btitik koma\b/gi, ";");
   }
 
-// Accepts optional onSessionSaved callback prop
-interface VoicePanelProps {
-  onSessionSaved?: () => void;
+function parseSummary(text: string) {
+  const sections = {
+    keyPoints: [] as string[],
+    decisions: [] as string[],
+    actionItems: [] as string[],
+  };
+
+  if (!text) return sections;
+
+  // Helper to extract section content
+  const extractSection = (startMarker: string, endMarkers: string[]) => {
+    const startIndex = text.indexOf(startMarker);
+    if (startIndex === -1) return "";
+    
+    let endIndex = text.length;
+    for (const marker of endMarkers) {
+      const idx = text.indexOf(marker, startIndex + startMarker.length);
+      if (idx !== -1 && idx < endIndex) {
+        endIndex = idx;
+      }
+    }
+    
+    return text.slice(startIndex + startMarker.length, endIndex).trim();
+  };
+
+  // Extract raw text blocks based on backend prompt headers
+  const topicsText = extractSection("**Topik Utama:**", ["**Poin Diskusi Penting:**", "**Keputusan yang Diambil:**", "**Rencana Tindak Lanjut (Action Items):**"]);
+  const pointsText = extractSection("**Poin Diskusi Penting:**", ["**Keputusan yang Diambil:**", "**Rencana Tindak Lanjut (Action Items):**"]);
+  const decisionsText = extractSection("**Keputusan yang Diambil:**", ["**Rencana Tindak Lanjut (Action Items):**"]);
+  const actionsText = extractSection("**Rencana Tindak Lanjut (Action Items):**", []);
+
+  // Helper to process lines into array (handling both "- " and "1. " bullets)
+  const processLines = (block: string) => {
+    return block.split('\n')
+      .map(line => line.trim())
+      .filter(line => line.startsWith('-') || line.match(/^\d+\./))
+      .map(line => line.replace(/^- /, '').replace(/^\d+\. /, '').trim());
+  };
+
+  // Map to frontend categories
+  sections.keyPoints = [...processLines(topicsText), ...processLines(pointsText)];
+  sections.decisions = processLines(decisionsText);
+  sections.actionItems = processLines(actionsText);
+
+  // Fallback: if structured parsing fails (e.g. legacy format), try simple regex
+  if (sections.keyPoints.length === 0 && sections.decisions.length === 0 && sections.actionItems.length === 0) {
+    const legacyKeyPoints = text.match(/- (.*)/g) || [];
+    const legacyDecisions = text.match(/\* (.*)/g) || [];
+    const legacyActionItems = text.match(/\d+\. (.*)/g) || [];
+    
+    if (legacyKeyPoints.length > 0 || legacyDecisions.length > 0 || legacyActionItems.length > 0) {
+        sections.keyPoints = legacyKeyPoints.map(s => s.replace(/^- /, ""));
+        sections.decisions = legacyDecisions.map(s => s.replace(/^\* /, ""));
+        sections.actionItems = legacyActionItems.map(s => s.replace(/^\d+\. /, ""));
+    }
+  }
+
+  return sections;
 }
 
-export default function VoicePanel({ onSessionSaved }: VoicePanelProps) {
+// VoicePanel component - auto-save enabled, no manual save needed
+interface VoicePanelProps {}
+
+export default function VoicePanel({}: VoicePanelProps) {
   const defaultEngine = {
     transcript: "",
     isListening: false,
@@ -95,6 +153,7 @@ export default function VoicePanel({ onSessionSaved }: VoicePanelProps) {
     onSummaryInput: () => {},
     manualInputRef: { current: null },
     requestSummarize: () => {},
+    rawSummary: "",
   };
   const engine = useVoiceEngine() ?? defaultEngine;
   const {
@@ -103,7 +162,6 @@ export default function VoicePanel({ onSessionSaved }: VoicePanelProps) {
     summaryEditorRef,
     startListening,
     stopListening,
-    saveSummary,
     toastMessage,
     toastType,
     toastVisible,
@@ -113,14 +171,11 @@ export default function VoicePanel({ onSessionSaved }: VoicePanelProps) {
     onSummaryInput,
     manualInputRef,
     requestSummarize,
+    rawSummary,
+    saveSummary,
   } = engine;
 
-  // Handler to wrap saveSummary and call onSessionSaved
-  const handleSave = async () => {
-    await saveSummary();
-    if (onSessionSaved) onSessionSaved();
-  };
-
+  // Save functionality enabled
   // Handler to manually trigger summarization
   const handleSummarize = () => {
     if (!transcript || transcript.trim() === "") {
@@ -136,11 +191,9 @@ export default function VoicePanel({ onSessionSaved }: VoicePanelProps) {
     .filter(Boolean)
     .map((t) => t.trim());
 
-  // Example: parse summary into meeting format (Key Points, Decisions, Action Items)
-  const summaryText = summaryEditorRef.current?.textContent || "";
-  const keyPoints = summaryText.match(/- (.*)/g) || [];
-  const decisions = summaryText.match(/\* (.*)/g) || [];
-  const actionItems = summaryText.match(/\d+\. (.*)/g) || [];
+  // Parse summary using the unified format parser
+  const summaryText = rawSummary || summaryEditorRef.current?.textContent || "";
+  const { keyPoints, decisions, actionItems } = parseSummary(summaryText);
 
   // Dummy data for AI responses (replace with real state if available)
   const aiResponses: string[] = [];
@@ -197,21 +250,21 @@ export default function VoicePanel({ onSessionSaved }: VoicePanelProps) {
             <div>
               <div className="font-semibold text-sm mb-1">Key Points</div>
               <ul className="list-disc pl-5 text-sm text-gray-700">
-                {keyPoints.length > 0 ? keyPoints.map((pt, i) => <li key={i}>{pt.replace(/^- /, "")}</li>) : <li className="text-muted-foreground">No key points yet.</li>}
+                {keyPoints.length > 0 ? keyPoints.map((pt, i) => <li key={i}>{pt}</li>) : <li className="text-muted-foreground">No key points yet.</li>}
               </ul>
             </div>
             {/* Decisions */}
             <div>
               <div className="font-semibold text-sm mb-1">Decisions</div>
               <ul className="list-disc pl-5 text-sm text-gray-700">
-                {decisions.length > 0 ? decisions.map((pt, i) => <li key={i}>{pt.replace(/^\* /, "")}</li>) : <li className="text-muted-foreground">No decisions yet.</li>}
+                {decisions.length > 0 ? decisions.map((pt, i) => <li key={i}>{pt}</li>) : <li className="text-muted-foreground">No decisions yet.</li>}
               </ul>
             </div>
             {/* Action Items */}
             <div>
               <div className="font-semibold text-sm mb-1">Action Items</div>
               <ul className="list-decimal pl-5 text-sm text-gray-700">
-                {actionItems.length > 0 ? actionItems.map((pt, i) => <li key={i}>{pt.replace(/^\d+\. /, "")}</li>) : <li className="text-muted-foreground">No action items yet.</li>}
+                {actionItems.length > 0 ? actionItems.map((pt, i) => <li key={i}>{pt}</li>) : <li className="text-muted-foreground">No action items yet.</li>}
               </ul>
             </div>
           </div>
@@ -239,8 +292,13 @@ export default function VoicePanel({ onSessionSaved }: VoicePanelProps) {
             Summarize
           </Button>
         </div>
-        <Button variant="outline" className="px-6 py-2 text-base" onClick={handleSave} disabled={saving || isListening}>
-          Save
+        <Button 
+          variant="outline" 
+          className="px-6 py-2 text-base"
+          onClick={saveSummary} 
+          disabled={saving || !rawSummary}
+        >
+          {saving ? "Saving..." : "Save Summary"}
         </Button>
       </div>
 
