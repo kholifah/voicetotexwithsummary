@@ -128,6 +128,7 @@ export function useVoiceEngine() {
   const [progress, setProgress] = useState(0);
 
   const [saving, setSaving] = useState(false);
+  const [rawSummary, setRawSummary] = useState("");
 
   // ====== Toast helpers ======
   function showToast(message: string, type: ToastType = "success") {
@@ -192,113 +193,107 @@ export function useVoiceEngine() {
       .replace(/\btanda kurung\b/gi, "(");
   }
 
-  // ====== Socket.IO setup ======
+  // ====== Socket.IO setup (DINONAKTIFKAN) ======
   useEffect(() => {
-    const socket = io(SOCKET_URL, {
-      transports: ["websocket", "polling"],
-      timeout: 8000,
-    });
-    socketRef.current = socket;
-
-    socket.on("connect", () => {
-      console.log("[Socket] ✅ Connected - ID:", socket.id);
-      setConnLabel("🟢 Terhubung");
-      setConnColor("#28a745");
-      summarizeInFlightRef.current = false;
-    });
-    socket.on("disconnect", () => {
-      setConnLabel("🔴 Terputus");
-      setConnColor("#dc3545");
-      summarizeInFlightRef.current = false;
-    });
-    socket.on("connect_error", (err) => {
-      console.error("socket connect_error:", err);
-      setConnLabel("🟡 Error");
-      setConnColor("#ffc107");
-      summarizeInFlightRef.current = false;
-    });
-
-    socket.on("summary_stream", (data: any) => {
-      console.log("[Socket] 📨 summary_stream received:", {
-        hasToken: !!data?.token,
-        hasFinal: !!data?.final,
-        hasEnd: !!data?.end,
-        hasError: !!data?.error,
-        tokenLength: data?.token?.length,
-        finalLength: data?.final?.length
-      });
-      
-      if (data && data.error) {
-        summarizeInFlightRef.current = false;
-        showToast(data.message || data.error, "error");
-        hideProgress();
-        return;
-      }
-
-      // token stream
-      if (data && data.token) {
-        const prev = lastFinalSummaryRef.current || "";
-        const next = (prev + data.token).trim();
-        const el = summaryEditorRef.current!;
-        try {
-          renderDiff(prev, next, el, clearHlTimerRef);
-          void el.offsetWidth;
-          el.classList.add("hl-anim");
-        } catch (e) {
-          console.error("renderDiff error (token) → fallback:", e);
-          el.innerHTML = mdToHtml(next);
-        }
-        lastFinalSummaryRef.current = next;
-        updateCountDisplay(next);
-        if (!gotFirstTokenRef.current) {
-          gotFirstTokenRef.current = true;
-          if (firstTokenTimerRef.current) {
-            clearTimeout(firstTokenTimerRef.current);
-            firstTokenTimerRef.current = null;
-          }
-        }
-        setTimeout(() => {
-          el.classList.remove("hl-anim");
-        }, 1200);
-      }
-
-      // final
-      if (data && data.final) {
-        const prev = lastFinalSummaryRef.current || "";
-        const next = (data.final || "").trim();
-        const el = summaryEditorRef.current!;
-        try {
-          renderDiff(prev, next, el, clearHlTimerRef);
-          void el.offsetWidth;
-          el.classList.add("hl-anim");
-        } catch (e) {
-          console.error("renderDiff error → fallback:", e);
-          el.innerHTML = mdToHtml(next);
-        }
-        lastFinalSummaryRef.current = next;
-        updateCountDisplay(next);
-        setTimeout(() => {
-          el.classList.remove("hl-anim");
-        }, 1200);
-      }
-
-      if (data && data.end) {
-        setTimestamp(new Date().toLocaleString());
-        summarizeInFlightRef.current = false;
-        completeProgress();
-        showToast("Ringkasan final diperbarui", "success");
-        try {
-          localStorage.setItem(LS_LAST_SUMMARY_KEY, lastFinalSummaryRef.current);
-        } catch {}
-      }
-    });
-
-    return () => {
-      try {
-        socket.removeAllListeners();
-        socket.disconnect();
-      } catch {}
-    };
+    // const socket = io(SOCKET_URL, {
+    //   transports: ["websocket", "polling"],
+    //   timeout: 8000,
+    // });
+    // socketRef.current = socket;
+    // socket.on("connect", () => {
+    //   console.log("[Socket] ✅ Connected - ID:", socket.id);
+    //   setConnLabel("🟢 Terhubung");
+    //   setConnColor("#28a745");
+    //   summarizeInFlightRef.current = false;
+    // });
+    // socket.on("disconnect", () => {
+    //   setConnLabel("🔴 Terputus");
+    //   setConnColor("#dc3545");
+    //   summarizeInFlightRef.current = false;
+    // });
+    // socket.on("connect_error", (err) => {
+    //   console.error("socket connect_error:", err);
+    //   setConnLabel("🟡 Error");
+    //   setConnColor("#ffc107");
+    //   summarizeInFlightRef.current = false;
+    // });
+    // socket.on("summary_stream", (data: any) => {
+    //   console.log("[Socket] 📨 summary_stream received:", {
+    //     hasToken: !!data?.token,
+    //     hasFinal: !!data?.final,
+    //     hasEnd: !!data?.end,
+    //     hasError: !!data?.error,
+    //     tokenLength: data?.token?.length,
+    //     finalLength: data?.final?.length
+    //   });
+    //   if (data && data.error) {
+    //     summarizeInFlightRef.current = false;
+    //     showToast(data.message || data.error, "error");
+    //     hideProgress();
+    //     return;
+    //   }
+    //   if (data && data.token) {
+    //     const prev = lastFinalSummaryRef.current || "";
+    //     const next = (prev + data.token).trim();
+    //     const el = summaryEditorRef.current!;
+    //     try {
+    //       renderDiff(prev, next, el, clearHlTimerRef);
+    //       void el.offsetWidth;
+    //       el.classList.add("hl-anim");
+    //     } catch (e) {
+    //       console.error("renderDiff error (token) → fallback:", e);
+    //       el.innerHTML = mdToHtml(next);
+    //     }
+    //     lastFinalSummaryRef.current = next;
+    //     setRawSummary(next);
+    //     updateCountDisplay(next);
+    //     if (!gotFirstTokenRef.current) {
+    //       gotFirstTokenRef.current = true;
+    //       if (firstTokenTimerRef.current) {
+    //         clearTimeout(firstTokenTimerRef.current);
+    //         firstTokenTimerRef.current = null;
+    //       }
+    //     }
+    //     setTimeout(() => {
+    //       el.classList.remove("hl-anim");
+    //     }, 1200);
+    //   }
+    //   if (data && data.final) {
+    //     const prev = lastFinalSummaryRef.current || "";
+    //     const next = (data.final || "").trim();
+    //     const el = summaryEditorRef.current!;
+    //     try {
+    //       renderDiff(prev, next, el, clearHlTimerRef);
+    //       void el.offsetWidth;
+    //       el.classList.add("hl-anim");
+    //     } catch (e) {
+    //       console.error("renderDiff error → fallback:", e);
+    //       el.innerHTML = mdToHtml(next);
+    //     }
+    //     lastFinalSummaryRef.current = next;
+    //     setRawSummary(next);
+    //     updateCountDisplay(next);
+    //     setTimeout(() => {
+    //       el.classList.remove("hl-anim");
+    //     }, 1200);
+    //   }
+    //   if (data && data.end) {
+    //     setTimestamp(new Date().toLocaleString());
+    //     summarizeInFlightRef.current = false;
+    //     completeProgress();
+    //     showToast("Ringkasan final diperbarui", "success");
+    //     try {
+    //       localStorage.setItem(LS_LAST_SUMMARY_KEY, lastFinalSummaryRef.current);
+    //       setRawSummary(lastFinalSummaryRef.current);
+    //     } catch {}
+    //   }
+    // });
+    // return () => {
+    //   try {
+    //     socket.removeAllListeners();
+    //     socket.disconnect();
+    //   } catch {}
+    // };
   }, []);
 
   // ====== Ambil mode ringkasan ======
@@ -409,6 +404,7 @@ export function useVoiceEngine() {
       if (last && summaryEditorRef.current) {
         summaryEditorRef.current.innerHTML = mdToHtml(last);
         lastFinalSummaryRef.current = last;
+        setRawSummary(last);
         updateCountDisplay(last);
       }
     } catch {}
@@ -515,11 +511,13 @@ export function useVoiceEngine() {
               el.innerHTML = mdToHtml(next);
             }
             lastFinalSummaryRef.current = next;
+            setRawSummary(next);
             updateCountDisplay(next);
             setTimestamp(new Date().toLocaleString());
             showToast("Ringkasan diperbarui (HTTP)", "success");
             try {
               localStorage.setItem(LS_LAST_SUMMARY_KEY, lastFinalSummaryRef.current);
+              setRawSummary(lastFinalSummaryRef.current);
             } catch {}
           })
           .catch((err) => {
@@ -535,26 +533,43 @@ export function useVoiceEngine() {
 
   // ====== Public handlers untuk UI ======
   function startListening() {
-    // Reset transcript & cache hanya saat user klik Mulai
+    // 🧨 Comprehensive Atomic Cleanup
+    console.log("[useVoiceEngine] Performing comprehensive cleanup...");
+
+    // 1. Reset state & refs
     setTranscript("");
     fullTranscriptRef.current = "";
-    try {
-      localStorage.removeItem(LS_TRANSCRIPT_KEY);
-    } catch {}
+    lastFinalSummaryRef.current = "";
+    setRawSummary(""); // 🔥 Clear summary state immediately
+    gotFirstTokenRef.current = false;
+    summarizeInFlightRef.current = false;
+
+    // 2. Clear UI elements
     const el = summaryEditorRef.current;
     if (el) el.innerHTML = "";
-    manualStopRef.current = false;
     setTimestamp("");
     setCharCount("");
 
+    // 3. Clear Storage
     try {
-      // Start speech recognition
+      localStorage.removeItem(LS_TRANSCRIPT_KEY);
+      localStorage.removeItem(LS_LAST_SUMMARY_KEY);
+      sessionStorage.clear();
+    } catch (e) {
+      console.error("Failed to clear storage:", e);
+    }
+
+    // 4. Reset Timers
+    if (autoSummarizeTimerRef.current) clearTimeout(autoSummarizeTimerRef.current);
+    if (firstTokenTimerRef.current) clearTimeout(firstTokenTimerRef.current);
+    if (clearHlTimerRef.current) clearTimeout(clearHlTimerRef.current);
+
+    manualStopRef.current = false;
+
+    try {
+      // 5. Start speech recognition
       recognitionRef.current?.start();
-      // If summaryEditorRef.current exists, clear its content
-      const el = summaryEditorRef.current;
-      if (el) {
-        el.innerHTML = "";
-      }
+      showToast("Sesi baru dimulai. History dibersihkan.", "success");
     } catch (err: any) {
       console.error("Failed to start recognition:", err);
       showToast("Tidak bisa mulai: izin mikrofon diblokir atau sudah berjalan.", "error");
@@ -676,6 +691,7 @@ export function useVoiceEngine() {
     saveSummary: saveSummary || (() => {}),
     onSummaryInput: onSummaryInput || (() => {}),
     requestSummarize: requestSummarize || (() => {}),
-    rawSummary: lastFinalSummaryRef.current || "",
+    rawSummary: rawSummary || "",
+    setRawSummary: setRawSummary || (() => {}),
   };
 }

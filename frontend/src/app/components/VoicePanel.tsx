@@ -172,6 +172,7 @@ export default function VoicePanel({}: VoicePanelProps) {
     manualInputRef,
     requestSummarize,
     rawSummary,
+    setRawSummary, // <-- Tambahkan ini
     saveSummary,
   } = engine;
 
@@ -182,6 +183,8 @@ export default function VoicePanel({}: VoicePanelProps) {
       alert("Tidak ada transkrip untuk diringkas. Mulai berbicara terlebih dahulu.");
       return;
     }
+    // 🔥 Bersihkan ringkasan lama sebelum meminta yang baru
+    setRawSummary("");
     requestSummarize(transcript, { showUI: true });
   };
 

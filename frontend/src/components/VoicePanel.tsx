@@ -29,6 +29,38 @@ export default function VoicePanel() {
 	const recognitionRef = useRef<any>(null);
 	const fullTranscriptRef = useRef<string>("");
 
+	// Listen for atomic cleanup events
+	useEffect(() => {
+		const handleCleanup = () => {
+			console.log("[VoicePanel] 🧨 Performing comprehensive cleanup...");
+			
+			// (1) Stop recognition
+			if (recognitionRef.current) {
+				try {
+					recognitionRef.current.onend = null; // Prevent auto-restart
+					recognitionRef.current.stop();
+				} catch (e) {
+					console.error("Failed to stop recognition:", e);
+				}
+			}
+
+			// (2) Reset local state & transcript
+			fullTranscriptRef.current = "";
+
+			// (3) Reset Socket stream if active
+			if (socketRef.current) {
+				try {
+					socketRef.current.emit("stop_stream");
+				} catch (e) {
+					console.error("Failed to emit stop_stream:", e);
+				}
+			}
+		};
+
+		window.addEventListener("vt2_cleanup_session", handleCleanup);
+		return () => window.removeEventListener("vt2_cleanup_session", handleCleanup);
+	}, []);
+
 	// Only logic: wire up speech-to-text, AI, summary, and listening state to context
 	useEffect(() => {
 		// SpeechRecognition setup
