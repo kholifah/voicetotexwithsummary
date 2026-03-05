@@ -85,15 +85,34 @@ export default function HistoryPage() {
       }
     })();
 
-    const { data } = dataAccess.supabase.auth.onAuthStateChange((_e, sess) => {
+    const { data: { subscription } } = dataAccess.supabase.auth.onAuthStateChange((_e, sess) => {
       if (!sess) router.replace("/login");
     });
 
     return () => {
       mounted = false;
-      data?.subscription?.unsubscribe();
+      subscription.unsubscribe();
     };
   }, [router]);
+
+  const handleExport = (item: HistoryItem) => {
+    const content = `SUMMARY\n=======\n${item.summary}\n\n\nTRANSCRIPT\n==========\n${item.transcript}`;
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `summary-${item.date.split(',')[0].replace(/ /g, '-')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleShareToWhatsApp = (item: HistoryItem) => {
+    const content = `*SUMMARY*\n=======\n${item.summary}\n\n\n*TRANSCRIPT*\n==========\n${item.transcript}`;
+    const encodedContent = encodeURIComponent(content);
+    window.open(`https://wa.me/?text=${encodedContent}`, '_blank');
+  };
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -335,14 +354,14 @@ export default function HistoryPage() {
                       {it.date}
                     </div>
                     <div className="flex gap-2">
-                      <Button variant="outline" onClick={() => alert('Export functionality coming soon!')} title="Export">
+                      <Button variant="outline" onClick={() => handleExport(it)} title="Export">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                           <polyline points="7,10 12,15 17,10"></polyline>
                           <line x1="12" y1="15" x2="12" y2="3"></line>
                         </svg>
                       </Button>
-                      <Button variant="outline" onClick={() => alert('Share functionality coming soon!')} title="Share">
+                      <Button variant="outline" onClick={() => handleShareToWhatsApp(it)} title="Share">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <circle cx="18" cy="5" r="3"></circle>
                           <circle cx="6" cy="12" r="3"></circle>

@@ -190,13 +190,13 @@ export default function SettingsPage() {
       }
     })();
 
-    const { data } = dataAccess.supabase.auth.onAuthStateChange((_e, sess) => {
+    const { data: { subscription } } = dataAccess.supabase.auth.onAuthStateChange((_e, sess) => {
       if (!sess) router.replace("/login");
     });
 
     return () => {
       mounted = false;
-      data?.subscription?.unsubscribe();
+      subscription.unsubscribe();
     };
   }, [router]);
 

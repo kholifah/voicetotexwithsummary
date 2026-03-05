@@ -207,11 +207,11 @@ export default function Dashboard() {
 
   useEffect(() => {
     fetchSummariesAndStats();
-    const unsub = dataAccess.supabase.auth.onAuthStateChange((_e: any, sess: any) => {
+    const { data: { subscription } } = dataAccess.supabase.auth.onAuthStateChange((_e: any, sess: any) => {
       if (!sess) router.replace("/login");
     });
     return () => {
-      if (unsub?.subscription?.unsubscribe) unsub.subscription.unsubscribe();
+      subscription.unsubscribe();
     };
     // eslint-disable-next-line
   }, [router]);
