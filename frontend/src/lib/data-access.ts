@@ -3,17 +3,9 @@
  * 
  * Consolidates all data fetching (Supabase + REST API) into a single interface.
  * Removes duplication, enforces environment safety, provides consistent error handling.
- * 
- * Benefits:
- * - Single source of truth for all data access
- * - Consistent error handling across APIs
- * - Environment-safe (no leaks of secrets)
- * - Type-safe throughout
- * - Easy to mock for testing
- * - Easy to add caching/retries globally
  */
 
-import { publicEnv, privateEnv } from '@/lib/env';
+import { publicEnv } from '@/lib/env';
 import { supabaseBrowser } from '@/lib/supabase/browser';
 import { apiClient } from '@/lib/api/client';
 import { ApiError, NetworkError, ValidationError, SupabaseError } from '@/lib/api/errors';
@@ -37,9 +29,6 @@ export const dataAccess = {
    */
   supabase: {
     auth: {
-      /**
-       * Sign in with email and password
-       */
       async signIn(email: string, password: string) {
         try {
           const { data, error } = await supabaseBrowser.auth.signInWithPassword({
@@ -53,9 +42,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Sign up with email and password
-       */
       async signUp(email: string, password: string) {
         try {
           const { data, error } = await supabaseBrowser.auth.signUp({
@@ -69,9 +55,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Sign in with OAuth provider
-       */
       async signInWithOAuth(provider: 'google' | 'github') {
         try {
           const { data, error } = await supabaseBrowser.auth.signInWithOAuth({
@@ -87,9 +70,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Reset password
-       */
       async resetPassword(email: string) {
         try {
           const { error } = await supabaseBrowser.auth.resetPasswordForEmail(email, {
@@ -102,9 +82,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Get current user
-       */
       async getUser() {
         try {
           const { data, error } = await supabaseBrowser.auth.getUser();
@@ -115,9 +92,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Get current session
-       */
       async getSession() {
         try {
           const { data, error } = await supabaseBrowser.auth.getSession();
@@ -128,9 +102,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Update user
-       */
       async updateUser(attributes: any) {
         try {
           const { data, error } = await supabaseBrowser.auth.updateUser(attributes);
@@ -141,9 +112,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Sign out
-       */
       async signOut() {
         try {
           const { error } = await supabaseBrowser.auth.signOut();
@@ -154,9 +122,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Watch auth state changes
-       */
       onAuthStateChange(callback: (event: any, session: any) => void) {
         return supabaseBrowser.auth.onAuthStateChange(callback);
       },
@@ -167,13 +132,7 @@ export const dataAccess = {
       },
     },
 
-    /**
-     * Database queries (respects RLS)
-     */
     db: {
-      /**
-       * Get from table with optional ordering
-       */
       async get<T>(table: string, options?: { 
         select?: string; 
         eq?: Record<string, any>;
@@ -204,9 +163,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Get single record
-       */
       async getSingle<T>(table: string, options: { select?: string; eq: Record<string, any> }) {
         try {
           let query = supabaseBrowser.from(table).select(options?.select || '*');
@@ -223,9 +179,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Insert records
-       */
       async insert<T>(table: string, data: T | T[]) {
         try {
           const { data: result, error } = await supabaseBrowser
@@ -240,9 +193,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Update records
-       */
       async update<T>(table: string, updates: Partial<T>, where: Record<string, any>) {
         try {
           let query = supabaseBrowser.from(table).update(updates);
@@ -259,9 +209,6 @@ export const dataAccess = {
         }
       },
 
-      /**
-       * Delete records
-       */
       async delete(table: string, where: Record<string, any>) {
         try {
           let query = supabaseBrowser.from(table).delete();
@@ -285,13 +232,7 @@ export const dataAccess = {
     },
   },
 
-  /**
-   * === REST API OPERATIONS ===
-   */
   api: {
-    /**
-     * GET request
-     */
     async get<T>(endpoint: string, options?: { cache?: boolean; revalidate?: number }) {
       try {
         return await apiClient.get<T>(endpoint, {
@@ -305,9 +246,6 @@ export const dataAccess = {
       }
     },
 
-    /**
-     * POST request
-     */
     async post<T>(endpoint: string, body: any) {
       try {
         return await apiClient.post<T>(endpoint, body);
@@ -316,9 +254,6 @@ export const dataAccess = {
       }
     },
 
-    /**
-     * PUT request
-     */
     async put<T>(endpoint: string, body: any) {
       try {
         return await apiClient.put<T>(endpoint, body);
@@ -327,183 +262,6 @@ export const dataAccess = {
       }
     },
 
-    /**
-     * DELETE request
-     */
-    async delete<T>(endpoint: string) {
-      try {
-        return await apiClient.delete<T>(endpoint);
-      } catch (err) {
-        throw this._handleError(err);
-      }
-    },
-
-    _handleError(err: any) {
-      if (err instanceof ApiError || err instanceof NetworkError || err instanceof ValidationError) {
-        return err;
-      }
-      return new ApiError(err.message || 'API error');
-    },
-  },
-};
-
-/**
- * Server-side Data Access Layer
- * Use this in Server Components, Server Actions, Route Handlers
- */
-export const serverDataAccess = {
-  /**
-   * === SUPABASE SERVER OPERATIONS ===
-   */
-  supabase: {
-    db: {
-      /**
-       * Get from table (with RLS enforcement)
-       */
-      async get<T>(table: string, options?: { select?: string; eq?: Record<string, any> }) {
-        try {
-          let query = supabaseServerClient.from(table).select(options?.select || '*');
-
-          if (options?.eq) {
-            Object.entries(options.eq).forEach(([key, value]) => {
-              query = query.eq(key, value);
-            });
-          }
-
-          const { data, error } = await query;
-          if (error) throw new SupabaseError(error.message, { code: error.code });
-          return data as T[];
-        } catch (err) {
-          throw this._handleError(err);
-        }
-      },
-
-      /**
-       * Get single record
-       */
-      async getSingle<T>(table: string, options: { select?: string; eq: Record<string, any> }) {
-        try {
-          let query = supabaseServerClient.from(table).select(options?.select || '*');
-
-          Object.entries(options.eq).forEach(([key, value]) => {
-            query = query.eq(key, value);
-          });
-
-          const { data, error } = await query.single();
-          if (error) throw new SupabaseError(error.message, { code: error.code });
-          return data as T;
-        } catch (err) {
-          throw this._handleError(err);
-        }
-      },
-
-      /**
-       * Insert records
-       */
-      async insert<T>(table: string, data: T | T[]) {
-        try {
-          const { data: result, error } = await supabaseServerClient
-            .from(table)
-            .insert(data)
-            .select();
-
-          if (error) throw new SupabaseError(error.message, { code: error.code });
-          return result;
-        } catch (err) {
-          throw this._handleError(err);
-        }
-      },
-
-      /**
-       * Update records
-       */
-      async update<T>(table: string, updates: Partial<T>, where: Record<string, any>) {
-        try {
-          let query = supabaseServerClient.from(table).update(updates);
-
-          Object.entries(where).forEach(([key, value]) => {
-            query = query.eq(key, value);
-          });
-
-          const { data, error } = await query.select();
-          if (error) throw new SupabaseError(error.message, { code: error.code });
-          return data;
-        } catch (err) {
-          throw this._handleError(err);
-        }
-      },
-
-      /**
-       * Delete records
-       */
-      async delete(table: string, where: Record<string, any>) {
-        try {
-          let query = supabaseServerClient.from(table).delete();
-
-          Object.entries(where).forEach(([key, value]) => {
-            query = query.eq(key, value);
-          });
-
-          const { error } = await query;
-          if (error) throw new SupabaseError(error.message, { code: error.code });
-          return { success: true };
-        } catch (err) {
-          throw this._handleError(err);
-        }
-      },
-
-      _handleError(err: any) {
-        if (err instanceof SupabaseError) return err;
-        return new SupabaseError(err.message || 'Database error', { code: err.code });
-      },
-    },
-  },
-
-  /**
-   * === REST API OPERATIONS (SERVER-SIDE) ===
-   */
-  api: {
-    /**
-     * GET request from server
-     */
-    async get<T>(endpoint: string, options?: { cache?: number }) {
-      try {
-        return await apiClient.get<T>(endpoint, {
-          next: {
-            revalidate: options?.cache || 60,
-            tags: [endpoint],
-          },
-        });
-      } catch (err) {
-        throw this._handleError(err);
-      }
-    },
-
-    /**
-     * POST request from server
-     */
-    async post<T>(endpoint: string, body: any) {
-      try {
-        return await apiClient.post<T>(endpoint, body);
-      } catch (err) {
-        throw this._handleError(err);
-      }
-    },
-
-    /**
-     * PUT request from server
-     */
-    async put<T>(endpoint: string, body: any) {
-      try {
-        return await apiClient.put<T>(endpoint, body);
-      } catch (err) {
-        throw this._handleError(err);
-      }
-    },
-
-    /**
-     * DELETE request from server
-     */
     async delete<T>(endpoint: string) {
       try {
         return await apiClient.delete<T>(endpoint);
