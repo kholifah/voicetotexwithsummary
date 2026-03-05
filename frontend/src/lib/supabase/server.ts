@@ -4,8 +4,43 @@
  * Should NEVER be exposed to browser
  */
 
+import 'server-only';
+
 import { createClient } from '@supabase/supabase-js';
-import { privateEnv } from '../env';
+import { createServerClient } from '@supabase/ssr';
+import { cookies } from 'next/headers';
+import { publicEnv, privateEnv } from '../env';
+
+/**
+ * Create a server-side Supabase client that handles cookies
+ * Use this in Route Handlers and Server Actions
+ */
+export async function createSupabaseServerClient() {
+  const cookieStore = await cookies();
+
+  return createServerClient(
+    publicEnv.supabase.url,
+    publicEnv.supabase.anonKey,
+    {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
+        },
+        setAll(cookiesToSet) {
+          try {
+            cookiesToSet.forEach(({ name, value, options }) =>
+              cookieStore.set(name, value, options)
+            );
+          } catch {
+            // The `setAll` method was called from a Server Component.
+            // This can be ignored if you have middleware refreshing
+            // user sessions.
+          }
+        },
+      },
+    }
+  );
+}
 
 /**
  * Admin client with service role permissions

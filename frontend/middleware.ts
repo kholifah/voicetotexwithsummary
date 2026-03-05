@@ -54,9 +54,9 @@ export async function updateSession(request: NextRequest) {
   return response;
 }
 
-export function middleware(request: NextRequest) {
-  // You can add custom logic here or just return NextResponse.next()
-  return NextResponse.next();
+export async function middleware(request: NextRequest) {
+  // Call updateSession to refresh user session on every request
+  return await updateSession(request);
 }
 
 export const config = {

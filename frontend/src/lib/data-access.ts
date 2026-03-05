@@ -15,7 +15,6 @@
 
 import { publicEnv, privateEnv } from '@/lib/env';
 import { supabaseBrowser } from '@/lib/supabase/browser';
-import { supabaseServerClient } from '@/lib/supabase/server';
 import { apiClient } from '@/lib/api/client';
 import { ApiError, NetworkError, ValidationError, SupabaseError } from '@/lib/api/errors';
 
